@@ -5,19 +5,42 @@ const appUrl = process.env.COCKPIT_URL ?? 'http://localhost:4010';
 const apiUrl = process.env.API_URL ?? 'http://localhost:4000';
 const operatorKey = process.env.OPERATOR_KEY ?? 'local-operator-key';
 const outputDir = 'test-results/verify';
+const configuredTimeout = Number(process.env.VERIFY_TIMEOUT_MS ?? 300000);
+const overallTimeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 300000;
 const report = { status: 'HEALTHY', startedAt: new Date().toISOString(), steps: [], violations: [], screenshots: [] };
 let browser;
+let overallTimedOut = false;
+let timeoutWork = Promise.resolve();
 
-async function step(name, work) {
+async function step(requirementId, name, work) {
+  if (overallTimedOut) {
+    console.log(`[verify] SKIP ${requirementId}: overall timeout reached`);
+    return false;
+  }
+  console.log(`[verify] START ${requirementId}: ${name}`);
+  const result = { requirementId, name, status: 'RUNNING', details: '', screenshot: null };
+  report.steps.push(result);
   try {
     const details = await work();
-    report.steps.push({ name, status: 'PASS', details: details ?? '' });
+    result.status = 'PASS';
+    result.details = details ?? '';
+    console.log(`[verify] PASS ${requirementId}: ${name}`);
+    return true;
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    report.steps.push({ name, status: 'FAIL', details: detail });
-    report.violations.push({ step: name, error: detail });
+    result.status = 'FAIL';
+    result.details = detail;
+    const screenshots = await captureFailureScreenshots(requirementId);
+    result.screenshot = screenshots[0] ?? null;
+    report.violations.push({
+      requirementId,
+      scenario: name,
+      steps: [{ name, status: 'FAIL', error: detail }],
+      screenshots,
+    });
     report.status = 'VIOLATIONS';
-    throw error;
+    console.error(`[verify] FAIL ${requirementId}: ${name}: ${detail}`);
+    return false;
   }
 }
 
@@ -25,6 +48,22 @@ async function screenshot(page, name) {
   const path = `${outputDir}/${name}.png`;
   await page.screenshot({ path, fullPage: true });
   report.screenshots.push(path);
+}
+
+async function captureFailureScreenshots(requirementId) {
+  const pages = browser?.contexts().flatMap((context) => context.pages()).filter((page) => !page.isClosed()) ?? [];
+  const paths = [];
+  for (const [index, page] of pages.entries()) {
+    const path = `${outputDir}/failure-${requirementId}-${index + 1}.png`;
+    try {
+      await page.screenshot({ path, fullPage: true, timeout: 5000 });
+      paths.push(path);
+      report.screenshots.push(path);
+    } catch (error) {
+      console.error(`[verify] screenshot failed for ${requirementId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return paths;
 }
 
 async function waitFreshness(page, testId, freshness, timeout = 10000) {
@@ -47,6 +86,16 @@ async function controlDelete(page, path) {
   return response.json();
 }
 
+async function withFault(page, body, work) {
+  await controlDelete(page, 'fault');
+  try {
+    await controlPost(page, 'fault', body);
+    return await work();
+  } finally {
+    await controlDelete(page, 'fault');
+  }
+}
+
 async function expectVisible(locator, message) {
   try {
     await locator.waitFor({ state: 'visible', timeout: 10000 });
@@ -55,13 +104,40 @@ async function expectVisible(locator, message) {
   }
 }
 
+async function expectMessageCopies(page, clientId, expected, label) {
+  if (!clientId) throw new Error(`${label} has no recorded clientId`);
+  const count = await page.locator(`li[data-testid^="message-"][data-client-id="${clientId}"]`).count();
+  if (count !== expected) throw new Error(`${label} appeared ${count} times; expected ${expected}`);
+}
+
+const overallTimer = setTimeout(() => {
+  overallTimedOut = true;
+  report.status = 'VIOLATIONS';
+  const violation = {
+    requirementId: 'VERIFY-TIMEOUT',
+    scenario: `overall timeout after ${overallTimeoutMs}ms`,
+    steps: [{ name: 'overall verifier timeout', status: 'FAIL' }],
+    screenshots: [],
+  };
+  report.violations.push(violation);
+  console.error(`[verify] FAIL VERIFY-TIMEOUT: overall timeout after ${overallTimeoutMs}ms`);
+  timeoutWork = (async () => {
+    violation.screenshots = await captureFailureScreenshots('VERIFY-TIMEOUT');
+    await browser?.close().catch(() => undefined);
+  })();
+}, overallTimeoutMs);
+
 try {
   await mkdir(outputDir, { recursive: true });
   browser = await chromium.launch({ channel: 'chrome', headless: true });
 
+  const controlContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const controlPage = await controlContext.newPage();
+  const cockpitContext = await browser.newContext({ viewport: { width: 380, height: 844 } });
+  const cockpitPage = await cockpitContext.newPage();
   const ownerContext = await browser.newContext({ viewport: { width: 380, height: 844 } });
   const owner = await ownerContext.newPage();
-  await step('backend health responds', async () => {
+  await step('VER-001', 'backend health responds', async () => {
     const response = await owner.request.get(`${apiUrl}/api/health`);
     if (!response.ok()) throw new Error(`health returned HTTP ${response.status()}`);
     const health = await response.json();
@@ -69,10 +145,40 @@ try {
     return `HTTP ${response.status()}, simulator=${health.simulator}, video=${health.video}`;
   });
 
+  await step('VER-002', 'control panel connects with the typed operator key', async () => {
+    await cockpitPage.goto(`${appUrl}/cockpit`);
+    const cockpitKey = cockpitPage.getByTestId('cockpit-operator-key');
+    await expectVisible(cockpitKey, '/cockpit did not ask for an operator key');
+    if (await cockpitKey.inputValue() !== '') throw new Error('/cockpit prefilled the operator key');
+    const runtimeConfig = await cockpitPage.request.get(`${appUrl}/config.js`);
+    if (!runtimeConfig.ok()) throw new Error(`frontend config.js returned HTTP ${runtimeConfig.status()}`);
+    if ((await runtimeConfig.text()).includes('local-operator-key')) {
+      throw new Error('frontend config.js contains the local operator key');
+    }
+    await controlPage.goto(`${apiUrl}/dashboard`);
+    await controlPage.getByTestId('dash-operator-key').fill(operatorKey);
+    await controlPage.getByTestId('dash-operator-connect').click();
+    await controlPage.waitForFunction(
+      () => document.querySelector('[data-testid="dash-socket"]')?.textContent === 'connected',
+      undefined,
+      { timeout: 10000 },
+    );
+    await screenshot(controlPage, 'control-panel-connected');
+    return 'control dashboard authenticated its Socket.IO connection with the entered key';
+  });
+
   let incidentId = '';
   let inviteUrl = '';
   let ownerToken = '';
-  await step('operator creates an incident through the browser UI', async () => {
+  let privateMessageClientId = '';
+  let publicMessageClientId = '';
+  let queuedMessageClientId = '';
+  const observedVideoDeviceIds = [];
+  owner.on('request', (request) => {
+    const match = request.url().match(/\/api\/incidents\/[^/]+\/video\/([^/]+)\/whep/);
+    if (match) observedVideoDeviceIds.push(match[1]);
+  });
+  await step('VER-003', 'operator creates an incident through the browser UI', async () => {
     await owner.goto(appUrl);
     await owner.getByTestId('incident-title').fill(`E2E response ${Date.now()}`);
     await owner.getByTestId('operator-key').fill(operatorKey);
@@ -92,7 +198,7 @@ try {
 
   const invalidContext = await browser.newContext({ viewport: { width: 380, height: 844 } });
   const invalidPage = await invalidContext.newPage();
-  await step('wrong join token is rejected', async () => {
+  await step('VER-004', 'wrong join token is rejected', async () => {
     await invalidPage.goto(`${appUrl}/join/not-a-valid-incident.invalid-token`);
     await invalidPage.getByTestId('join-name').fill('Rae');
     await invalidPage.getByTestId('join-incident').click();
@@ -108,7 +214,7 @@ try {
   await responderContext.setGeolocation({ latitude: 37.7749, longitude: -122.4194 });
   const responder = await responderContext.newPage();
   let adaToken = '';
-  await step('responder joins once and appears in live roster', async () => {
+  await step('VER-005', 'responder joins once and appears in live roster', async () => {
     let releaseJoin;
     const requestPaused = new Promise((resolve) => { releaseJoin = resolve; });
     await responder.route('**/api/incidents/join', async (route) => {
@@ -135,7 +241,7 @@ try {
     return 'Ada joined and became visible in the owner roster';
   });
 
-  await step('repeated public join request with the same clientId is ignored', async () => {
+  await step('VER-006', 'repeated public join request with the same clientId is ignored', async () => {
     const joinToken = new URL(inviteUrl).pathname.split('/').pop();
     const clientId = `e2e-idempotent-${Date.now()}`;
     const payload = { joinToken, clientId, name: 'Bea', role: 'paramedic' };
@@ -151,8 +257,14 @@ try {
 
   const thirdContext = await browser.newContext({ viewport: { width: 380, height: 844 } });
   const third = await thirdContext.newPage();
+  const thirdSocketFrames = [];
+  third.on('websocket', (webSocket) => {
+    webSocket.on('framereceived', (payload) => {
+      thirdSocketFrames.push(typeof payload === 'string' ? payload : payload.toString('utf8'));
+    });
+  });
   let thirdToken = '';
-  await step('third responder joins in an independent browser context', async () => {
+  await step('VER-007', 'third responder joins in an independent browser context', async () => {
     await third.goto(inviteUrl);
     await third.getByTestId('join-name').fill('Cara');
     await third.getByTestId('join-role').selectOption('police');
@@ -167,12 +279,12 @@ try {
 
   let droneId = '';
   let telemetryTestId = '';
-  await step('incident telemetry and map match the public simulator state', async () => {
+  await step('VER-008', 'incident telemetry and map match the public simulator state and selected drone video', async () => {
     const response = await owner.request.get(`${apiUrl}/api/control/state`);
     if (!response.ok()) throw new Error(`/api/control/state returned HTTP ${response.status()}`);
     const simState = await response.json();
     const deviceIds = Object.keys(simState.drones ?? {});
-    droneId = deviceIds[0] ?? '';
+    droneId = deviceIds[1] ?? deviceIds[0] ?? '';
     if (!droneId) throw new Error('simulator state contains no drones');
     await owner.getByTestId('incident-drone-select').selectOption(droneId);
     telemetryTestId = `telemetry-${droneId}-global_position`;
@@ -186,11 +298,47 @@ try {
       throw new Error(`map telemetry diverged from simulator state: lat delta=${latitudeDelta}, lon delta=${longitudeDelta}`);
     }
     await expectVisible(owner.getByTestId(`map-drone-${droneId}`), 'shared map did not render the drone');
+    await expectVisible(
+      owner.getByTestId('incident-video-drone').filter({ hasText: `Live video · ${droneId}` }),
+      'video panel label did not match the selected drone',
+    );
+    const incidentResponse = await owner.request.get(`${apiUrl}/api/incidents/${incidentId}`, {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    if (!incidentResponse.ok()) throw new Error(`incident state returned HTTP ${incidentResponse.status()}`);
+    const incidentState = (await incidentResponse.json()).state;
+    const selectedVideo = incidentState.telemetry[droneId]?.video?.payload;
+    if (selectedVideo?.enabled && !String(selectedVideo.url).includes(`/video/${droneId}/whep`)) {
+      throw new Error(`selected drone ${droneId} has a video URL for another device: ${selectedVideo.url}`);
+    }
+    const requestDeadline = Date.now() + 15000;
+    while (!observedVideoDeviceIds.includes(droneId) && Date.now() < requestDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (!observedVideoDeviceIds.includes(droneId)) {
+      throw new Error(`video negotiation was not requested for the selected drone ${droneId}`);
+    }
+    const video = owner.getByTestId('incident-video');
+    await video.evaluate((element) => {
+      const videoElement = element;
+      let frames = 0;
+      const countFrame = () => {
+        frames += 1;
+        videoElement.setAttribute('data-verify-presented-frames', String(frames));
+        if (frames < 3) videoElement.requestVideoFrameCallback(countFrame);
+      };
+      videoElement.requestVideoFrameCallback(countFrame);
+    });
+    await owner.waitForFunction(
+      () => Number(document.querySelector('[data-testid="incident-video"]')?.getAttribute('data-verify-presented-frames')) >= 3,
+      undefined,
+      { timeout: 15000 },
+    );
     await screenshot(owner, 'shared-map-telemetry');
-    return `${droneId} global position matched /api/control/state within 0.001 degrees`;
+    return `${droneId} telemetry matched the simulator; selected video negotiation matched the drone and presented at least three frames`;
   });
 
-  await step('geolocation and tap-to-set locations appear for both participants', async () => {
+  await step('VER-009', 'geolocation and tap-to-set locations appear for both participants', async () => {
     await responder.getByTestId('share-location').click();
     const responderMarker = responder.locator('[data-testid^="map-person-"]');
     await expectVisible(responderMarker, 'responder geolocation was not rendered on their map');
@@ -233,7 +381,7 @@ try {
   });
 
   let boundaryId = '';
-  await step('no-go boundary is shared and edits create a new version', async () => {
+  await step('VER-010', 'no-go boundary is shared and edits create a new version', async () => {
     await owner.getByTestId('map-mode').selectOption('boundary');
     await owner.getByTestId('marker-name').fill('North exclusion');
     const map = owner.getByTestId('incident-map');
@@ -270,16 +418,27 @@ try {
     return 'boundary version 1 was shared and the edit advanced to version 2 for both users';
   });
 
-  await step('private and all-recipient messages remain correctly scoped', async () => {
+  await step('VER-011', 'private messages stay off non-recipient screens and socket frames', async () => {
     const adaRow = owner.getByTestId('responder-row').filter({ hasText: 'Ada' });
     const adaId = await adaRow.getAttribute('data-participant-id');
     if (!adaId) throw new Error('Ada roster entry has no participant id');
     await owner.getByTestId('comms-audience-mode').selectOption('selected');
     await owner.getByTestId(`comms-recipient-${adaId}`).check();
+    thirdSocketFrames.length = 0;
     await owner.getByTestId('incident-message-text').fill('Private note for Ada');
     await owner.getByTestId('send-message').click();
     await expectVisible(owner.getByTestId('incident-messages').getByText('Private note for Ada'), 'sender did not see private message');
     await expectVisible(responder.getByTestId('incident-messages').getByText('Private note for Ada'), 'selected recipient did not see private message');
+    const privateMessage = owner.locator('li[data-testid^="message-"]').filter({ hasText: 'Private note for Ada' });
+    privateMessageClientId = await privateMessage.getAttribute('data-client-id') ?? '';
+    if (!privateMessageClientId) throw new Error('private message has no clientId');
+    await third.waitForTimeout(300);
+    if (await third.getByTestId('incident-messages').getByText('Private note for Ada', { exact: true }).count() !== 0) {
+      throw new Error('non-recipient screen displayed a private message');
+    }
+    if (thirdSocketFrames.some((frame) => frame.includes('Private note for Ada'))) {
+      throw new Error('non-recipient socket received a frame containing private message content');
+    }
     const caraStateResponse = await third.request.get(`${apiUrl}/api/incidents/${incidentId}`, {
       headers: { authorization: `Bearer ${thirdToken}` },
     });
@@ -292,6 +451,8 @@ try {
     await owner.getByTestId('incident-message-text').fill('All team update');
     await owner.getByTestId('send-message').click();
     await expectVisible(third.getByTestId('incident-messages').getByText('All team update'), 'all-recipient message did not reach third participant');
+    publicMessageClientId = await owner.locator('li[data-testid^="message-"]').filter({ hasText: 'All team update' }).getAttribute('data-client-id') ?? '';
+    if (!publicMessageClientId) throw new Error('public message has no clientId');
     const updatedCara = await (await third.request.get(`${apiUrl}/api/incidents/${incidentId}`, {
       headers: { authorization: `Bearer ${thirdToken}` },
     })).json();
@@ -305,7 +466,7 @@ try {
   });
 
   let orderId = '';
-  await step('urgent order shows delivery and acknowledgement', async () => {
+  await step('VER-012', 'urgent order shows delivery and acknowledgement', async () => {
     await owner.getByTestId('incident-order-text').fill('Report to staging');
     await owner.getByTestId('send-order').click();
     const orderRow = owner.locator('li[data-testid^="order-"]').filter({ hasText: 'Report to staging' });
@@ -318,7 +479,7 @@ try {
     return 'order delivery was recorded and Ada acknowledgement reached the sender';
   });
 
-  await step('offline message resends once with its original client id', async () => {
+  await step('VER-013', 'offline message resends once with its original client id', async () => {
     await responderContext.setOffline(true);
     await responder.getByTestId('incident-message-text').fill('Queued while offline');
     await responder.getByTestId('send-message').click();
@@ -327,65 +488,66 @@ try {
     await responder.getByTestId('offline-outbox').waitFor({ state: 'hidden', timeout: 15000 });
     const queuedMessage = responder.locator('li[data-testid^="message-"]').filter({ hasText: 'Queued while offline' });
     await expectVisible(queuedMessage, 'queued message did not resend after reconnection');
-    const queuedClientId = await queuedMessage.getAttribute('data-client-id');
-    if (!queuedClientId) throw new Error('resent message did not retain its clientId');
+    queuedMessageClientId = await queuedMessage.getAttribute('data-client-id') ?? '';
+    if (!queuedMessageClientId) throw new Error('resent message did not retain its clientId');
     const duplicate = await responder.request.post(`${apiUrl}/api/incidents/${incidentId}/messages`, {
       headers: { authorization: `Bearer ${adaToken}` },
-      data: { clientId: queuedClientId, text: 'Queued while offline', audience: { type: 'all' } },
+      data: { clientId: queuedMessageClientId, text: 'Queued while offline', audience: { type: 'all' } },
     });
     if (!duplicate.ok()) throw new Error(`repeat message request returned ${duplicate.status()}`);
     const result = await duplicate.json();
-    if (result.state.messages.filter((message) => message.clientId === queuedClientId).length !== 1) {
+    if (result.state.messages.filter((message) => message.clientId === queuedMessageClientId).length !== 1) {
       throw new Error('resending with the same clientId created a duplicate message');
     }
     return 'outbox resent after socket recovery; same-clientId retry retained exactly one message';
   });
 
-  await step('socket-refuse reconnects incident participants', async () => {
-    await controlPost(owner, 'fault', { kind: 'socket-refuse', seconds: 2 });
-    await waitFreshness(owner, 'incident-connection', 'disconnected', 5000);
-    await waitFreshness(owner, 'incident-connection', 'live', 12000);
-    await waitFreshness(responder, 'incident-connection', 'live', 12000);
-    return 'both browser sessions reconnected after the refusal window';
+  await step('VER-014', 'reconnects participants without duplicating any message on any screen', async () => {
+    await withFault(owner, { kind: 'socket-refuse', seconds: 2 }, async () => {
+      await waitFreshness(owner, 'incident-connection', 'disconnected', 5000);
+      await waitFreshness(owner, 'incident-connection', 'live', 12000);
+      await waitFreshness(responder, 'incident-connection', 'live', 12000);
+      await waitFreshness(third, 'incident-connection', 'live', 12000);
+    });
+    for (const page of [owner, responder, third]) {
+      await expectMessageCopies(page, publicMessageClientId, 1, 'all-recipient message');
+      await expectMessageCopies(page, queuedMessageClientId, 1, 'offline resent message');
+    }
+    for (const page of [owner, responder]) {
+      await expectMessageCopies(page, privateMessageClientId, 1, 'private message for an authorized viewer');
+    }
+    await expectMessageCopies(third, privateMessageClientId, 0, 'private message for a non-recipient');
+    return 'three participants reconnected; authorized screens have one copy and non-recipient has none';
   });
 
-  await step('socket-delay marks old telemetry delayed and recovers', async () => {
-    try {
-      await controlPost(owner, 'fault', { kind: 'socket-delay', value: 3500 });
+  await step('VER-015', 'socket-delay marks old telemetry delayed and recovers', async () => {
+    await withFault(owner, { kind: 'socket-delay', value: 3500 }, async () => {
       await waitFreshness(owner, `freshness-${droneId}-global_position`, 'delayed', 15000);
-    } finally {
-      await controlDelete(owner, 'fault/socket-delay');
-    }
+    });
     await waitFreshness(owner, `freshness-${droneId}-global_position`, 'live', 15000);
     return 'telemetry freshness changed to delayed and returned to live';
   });
 
-  await step('socket-drop marks telemetry stale and recovers', async () => {
-    try {
-      await controlPost(owner, 'fault', { kind: 'socket-drop', value: 100 });
+  await step('VER-016', 'socket-drop marks telemetry stale and recovers', async () => {
+    await withFault(owner, { kind: 'socket-drop', value: 100 }, async () => {
       await waitFreshness(owner, `freshness-${droneId}-global_position`, 'stale', 15000);
-    } finally {
-      await controlDelete(owner, 'fault/socket-drop');
-    }
+    });
     await waitFreshness(owner, `freshness-${droneId}-global_position`, 'live', 15000);
-    return 'dropped telemetry became stale and returned to live after recovery';
+    return 'dropped telemetry became stale and returned to live';
   });
 
-  await step('video freshness requires advancing frames and recovers from freeze', async () => {
+  await step('VER-017', 'video freshness detects freeze and recovers', async () => {
     const videoState = owner.getByTestId('incident-video-state');
     await waitFreshness(owner, 'incident-video-state', 'live', 20000);
-    try {
-      await controlPost(owner, 'fault', { kind: 'video-freeze', deviceId: droneId, seconds: 10 });
+    await withFault(owner, { kind: 'video-freeze', deviceId: droneId, seconds: 10 }, async () => {
       await waitFreshness(owner, 'incident-video-state', 'stale', 12000);
-    } finally {
-      await controlDelete(owner, 'fault/video-freeze');
-    }
+    });
     await waitFreshness(owner, 'incident-video-state', 'live', 20000);
     await screenshot(owner, 'video-recovered');
-    return `video element=${await videoState.getAttribute('data-freshness')}; freeze was detected and recovered`;
+    return `video freshness=${await videoState.getAttribute('data-freshness')}; freeze was detected and recovered`;
   });
 
-  await step('owner ends incident and ended join link is rejected', async () => {
+  await step('VER-018', 'owner ends incident and ended join link is rejected', async () => {
     await owner.getByTestId('end-incident').click();
     await owner.getByTestId('incident-status').filter({ hasText: /^ended$/ }).waitFor({ state: 'visible', timeout: 5000 });
     const afterEndContext = await browser.newContext({ viewport: { width: 380, height: 844 } });
@@ -402,7 +564,7 @@ try {
     return message;
   });
 
-  await step('incident access is scoped to its bearer token', async () => {
+  await step('VER-019', 'incident access is scoped to its bearer token', async () => {
     const noToken = await owner.request.get(`${apiUrl}/api/incidents/${incidentId}`);
     if (noToken.status() !== 401) throw new Error(`unauthenticated incident read returned ${noToken.status()}`);
     const state = await owner.request.get(`${apiUrl}/api/incidents/${incidentId}`, {
@@ -443,14 +605,23 @@ try {
   await responderContext.close();
   await thirdContext.close();
   await invalidContext.close();
+  await cockpitContext.close();
+  await controlContext.close();
   await ownerContext.close();
 } catch (error) {
   if (!report.violations.length) {
-    report.violations.push({ step: 'verify runner', error: error instanceof Error ? error.message : String(error) });
+    report.violations.push({
+      requirementId: 'VERIFY-RUNNER',
+      scenario: 'verify runner',
+      steps: [{ name: 'verify runner', status: 'FAIL', error: error instanceof Error ? error.message : String(error) }],
+      screenshots: await captureFailureScreenshots('VERIFY-RUNNER'),
+    });
   }
   report.status = 'VIOLATIONS';
 } finally {
-  if (browser) await browser.close();
+  clearTimeout(overallTimer);
+  await timeoutWork;
+  if (browser) await browser.close().catch(() => undefined);
   report.finishedAt = new Date().toISOString();
   await mkdir(outputDir, { recursive: true });
   await writeFile(`${outputDir}/report.json`, `${JSON.stringify(report, null, 2)}\n`);

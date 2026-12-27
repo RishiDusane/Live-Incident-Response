@@ -74,6 +74,22 @@ Verification:
 - `npm test` — passed: 9 test files, 42 tests.
 - Docker/browser runtime checks were not run as requested; dashboard/cockpit behavior remains UNTESTED in a running browser.
 
-## Step 2 — verifier improvements: next
+## Step 2 — verifier improvements: implemented; runtime UNTESTED
 
-Make each failed scenario write its requirement id, steps, and screenshot while allowing later scenarios to continue; clear faults per scenario, print progress, and add an overall timeout. Add the general video identity/frame-progress, private-data, reconnect de-duplication, and control-panel connection checks.
+- Each scenario has a stable requirement ID, prints start/pass/fail as it runs, and records failures without aborting later scenarios. Failure records include the requirement ID, failed step and screenshots of open browser pages.
+- Added a five-minute default overall timeout, configurable with `VERIFY_TIMEOUT_MS`.
+- Fault scenarios clear all prior faults before starting and clear them again in `finally`.
+- Added browser checks for `/cockpit`'s empty operator-key prompt and absence of the local default in `config.js`, plus an authenticated control-dashboard Socket.IO connection.
+- Added selected-drone/video URL identity checks and verifies that the selected video presents at least three frames.
+- Checks private message text is absent from a non-recipient screen and received Socket.IO frames; after reconnect, checks each relevant participant screen has exactly one copy of each sent message.
+
+Verification:
+
+- `node --check e2e/verify.mjs` — passed.
+- `npm run typecheck` — passed for backend, simulator, frontend, and protocol.
+- `npm test` — passed: 9 test files, 42 tests.
+- `npm run verify` and Docker/browser runtime checks were not run as requested; all new verifier behavior remains UNTESTED against the running application.
+
+## Step 3 — opt-in bug injections: next
+
+Implement `BUG` modes in application code only, off by default. Keep `e2e/` unchanged in that commit.

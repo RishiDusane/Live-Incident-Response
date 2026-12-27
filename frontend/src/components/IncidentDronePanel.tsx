@@ -99,7 +99,7 @@ export function IncidentDronePanel({ state, token, now, socketConnected }: Props
       )}
       <div className="incident-video-wrap">
         <div className="incident-panel-heading">
-          <h2>Live video · {selected || '—'}</h2>
+          <h2 data-testid="incident-video-drone">Live video · {selected || '—'}</h2>
           <span data-testid="incident-video-state" data-freshness={videoFreshness}>
             {videoValue?.enabled ? videoState : 'off'}
           </span>
