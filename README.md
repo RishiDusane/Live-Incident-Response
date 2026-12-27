@@ -2,17 +2,17 @@
 
 A local incident room for responders, built on a drone cockpit and simulator.
 Create an incident, share its join link, and use the operator cockpit to inspect
-the simulated aircraft and video.
+the simulated aircraft, video, locations, markers and messages.
 
 Everything runs locally in Docker. No external account or service is required.
 
-Two pages:
+Three useful pages:
 
 | URL | Page | Use it for |
 |---|---|---|
 | http://localhost:4010 | **Incident response** | Create an incident or join with its private link; see its roster. |
-| http://localhost:4010/cockpit | **Operator cockpit** | Map, drone telemetry and video; uses `OPERATOR_KEY`. |
-| http://localhost:4000/dashboard | **Control panel** | Add drones, take off, land, video on/off. Faults are tucked away at the bottom. |
+| http://localhost:4010/cockpit | **Operator cockpit** | Type the operator key to open the legacy map, telemetry and video view. |
+| http://localhost:4000/dashboard | **Control panel** | Type the operator key to connect; add drones, control flight/video, and inject network/video faults. |
 
 This page gets you running and through your first change. The control API,
 fault injection and socket protocol are in [docs/reference.md](docs/reference.md).
@@ -42,42 +42,72 @@ docker compose version
 ## 2. Run it
 
 ```bash
-git clone https://github.com/FlytBaseAILabs/flytbase-ahc-swe-qa-hackathon.git
-cd flytbase-ahc-swe-qa-hackathon
-docker compose watch
+git clone https://github.com/RishiDusane/Live-Incident-Response.git
+cd Live-Incident-Response
+docker compose up --build -d
 ```
 
-The first run builds the images and takes a few minutes. When the log says
-`Watch enabled`, open http://localhost:4010, create an incident, then share the
-displayed join link. The local operator key defaults to `local-operator-key`;
-set `OPERATOR_KEY` in `.env` to change it. Leave the terminal running: it also
-syncs code edits into containers (section 5). Stop with `Ctrl+C`.
+The first run builds the images. Open http://localhost:4010 and create an
+incident. The local operator key defaults to `local-operator-key`; set
+`OPERATOR_KEY` in `.env` to change it. The key is typed into the incident
+creator, operator cockpit, or control panel; it is not supplied by frontend
+configuration. Stop the services with `docker compose down`.
 
 Have Node 20 and prefer running without Docker? See [Running without Docker](#running-without-docker).
 
-## 3. Check it works
+## 3. Create and join
 
-Create an incident at http://localhost:4010. Open its join link in another
-browser context and join with a name and role. The owner roster should show the
-responder as connected. The record is written to the Docker `incident_data`
-volume.
+The incident owner creates a room and shares the secret join link. Responders
+open that link and enter a name and role; no account is needed. The owner sees
+the current participant roster and connection state. Participants can share a
+location, view the drone telemetry/video assigned to that incident, add shared
+markers and no-go boundaries, send messages, and acknowledge urgent orders.
+Unsent messages and orders are kept in that browser's local outbox and retried
+when it reconnects.
 
-Open http://localhost:4010/cockpit and provide the operator key to see the
-baseline cockpit: four drones and docks, telemetry, live map and sample video.
+Incident events are appended to a hash-chained JSONL file in the Docker
+`incident_data` volume. It is not a database service.
 
-Open the control panel at http://localhost:4000/dashboard and press
-**Take off** on Drone 1. In the cockpit the status pill goes
-`taking_off` → `in_flight`, the drone climbs to 30 m and flies at 10 m/s in a
-straight line, drawing a track on the map. Press **Land** to bring it down
-where it is.
+The legacy operator cockpit is at http://localhost:4010/cockpit. Type the
+operator key to connect. The simulator/control panel is at
+http://localhost:4000/dashboard; it also asks for the key before connecting its
+Socket.IO client.
 
-If any step fails, see [Troubleshooting](#7-troubleshooting).
+## 4. Test
 
-Run the browser verification against the running stack with `npm run verify`.
-It uses installed Chrome and writes `test-results/verify/report.json` and
-screenshots. It requires Node 20 and the npm dependencies from `npm ci`.
+Use Node 20 for local checks. Install workspace dependencies and run the unit
+tests/type checks:
 
-## 4. Your first change
+```bash
+npm ci
+npm run typecheck
+npm test
+```
+
+Start the Docker stack before running browser verification:
+
+```bash
+npm run verify
+```
+
+The verifier drives the browser UI and public HTTP API using installed Chrome.
+It writes a JSON report and screenshots under `test-results/verify/`; a
+requirement failure is recorded as a violation. The expanded verifier and the
+Docker bug-run script have not yet been run against the current stack; see
+[BUGS.md](BUGS.md) for the honest run status.
+
+On Windows PowerShell 5, run all five clean baselines and one run per injected
+bug with:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/run-all.ps1
+```
+
+The script stops on a failed clean baseline, records each report path and
+outcome in `BUGS.md`, and restores the backend with `BUG` empty. The verifier
+process does not receive the selected bug mode.
+
+## 5. Your first change
 
 Keep `docker compose watch` running and the cockpit open. Three steps, each
 smaller than the last one looks.
@@ -120,7 +150,7 @@ its dock. That is the whole pattern: type it in `protocol`, produce it in
 `simulator`, read it in `frontend`. Commands, faults and new panels follow the
 same three-file shape; see [Where to add things](docs/reference.md#where-to-add-things).
 
-## 5. Editing code
+## 6. Editing code
 
 Save the file. That is all.
 
@@ -141,7 +171,7 @@ docker compose -f docker-compose.yml up --build   # production-style images (sta
 docker compose down                          # stop everything
 ```
 
-## 6. What is in the repo
+## 7. What is in the repo
 
 ```
 flytbase-ahc-swe-qa-hackathon/
@@ -173,7 +203,7 @@ How data flows:
 
 Each folder has its own README with more detail.
 
-## 7. Troubleshooting
+## 8. Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|
@@ -184,7 +214,7 @@ Each folder has its own README with more detail.
 | Badge says `socket disconnected` | Backend not up yet. `curl localhost:4000/api/health`. |
 | Port 4010 or 4000 already in use | Change `ports:` in `docker-compose.yml` and `API_URL` in `.env`. |
 | Changes not showing up | Use `docker compose watch`, not `up`. Or rebuild that service: `docker compose up --build -d frontend`. |
-| Everything is weird | `docker compose down && docker compose up --build`. Incident event records remain in the named volume; remove it with `docker compose down -v` only when you intend to delete those records. |
+| Everything is weird | `docker compose down` then `docker compose up --build -d`. Incident event records remain in the named volume; remove it with `docker compose down -v` only when you intend to delete those records. |
 
 ## Running without Docker
 

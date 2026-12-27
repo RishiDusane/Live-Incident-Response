@@ -120,6 +120,14 @@ Verification:
 - PowerShell 5 parser check — passed without executing the script.
 - Docker and `scripts/run-all.ps1` were not run as requested. All five clean baselines and all injected bug outcomes remain UNTESTED.
 
-## Step 5 — project documentation: next
+## Step 5 — project documentation: DONE (documentation updated; runtime UNTESTED)
 
-Update README run/join/test/bug instructions and add factual `DESIGN_DRAFT.md` and simple-English `EXPLAIN.md`.
+- Updated `README.md` with local Docker setup, incident creation/joining, operator-key entry, local checks, browser verification, and the Windows bug-run command.
+- Updated `docs/reference.md` with the backend-only `BUG` values and the verifier/report workflow.
+- Added `DESIGN_DRAFT.md` (two-page target) describing the handoff, architecture, simplifications, testing levels and uncovered areas, bug status, costs/flakiness, and a two-week plan. Model names/versions are marked TODO because they were not recorded.
+- Added `EXPLAIN.md` describing the data flow and key decisions in simple English.
+- Documentation distinguishes earlier verification results from the current expanded verifier and bug runs, which remain UNTESTED.
+
+Verification:
+
+- Documentation-only step; no typecheck, unit test, Docker, or browser run performed.

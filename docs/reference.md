@@ -18,6 +18,7 @@ automatically. The defaults work.
 | `VIDEO_AUTOSTART` | `true` | Start one video stream per drone at boot. |
 | `API_URL`, `WHEP_URL` | `http://localhost:4000`, `http://localhost:8889` | What the browser calls. Change only if ports change. |
 | `OPERATOR_KEY` | `local-operator-key` | Local key required by incident creation and the legacy cockpit. Set a private value outside local development. |
+| `BUG` | empty | Optional backend-only test injection: `double-join`, `fake-live`, `wrong-drone`, `replay-dupe`, or `leak`. Leave empty for normal behavior. Unknown values stop backend startup. |
 
 Incident events are appended to `/data/events.jsonl` in the backend container.
 Compose mounts that directory as the named `incident_data` volume; recreating
@@ -134,6 +135,13 @@ The incident room freshness labels use the shared thresholds in
 `protocol/src/thresholds.ts`. Video is considered live only while browser video
 frame callbacks report new presented frames. The incident map is currently a
 local schematic centered on the selected incident coordinates.
+
+`npm run verify` is the browser-level checker. It writes requirement IDs,
+failures, and screenshots to `test-results/verify/`. On Windows PowerShell 5,
+`scripts/run-all.ps1` runs five clean checks and then each `BUG` injection; it
+archives each report under `test-results/run-all/` and updates `BUGS.md`. The
+current runtime outcomes are listed there and must not be inferred from unit
+tests alone.
 
 The MediaMTX WHEP port is loopback-only in Compose. The legacy cockpit negotiates
 video through the backend with the operator key; the direct MediaMTX API port is
