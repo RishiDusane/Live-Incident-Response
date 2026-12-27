@@ -91,6 +91,22 @@ Verification:
 - `npm test` — passed: 9 test files, 42 tests.
 - `npm run verify` and Docker/browser runtime checks were not run as requested; all new verifier behavior remains UNTESTED against the running application.
 
-## Step 3 — opt-in bug injections: next
+## Step 3 — opt-in bug injections: implemented; browser verification UNTESTED
 
-Implement `BUG` modes in application code only, off by default. Keep `e2e/` unchanged in that commit.
+- Docker Compose passes `BUG` to the backend at container runtime. Empty/unset disables injection; an unknown non-empty value fails backend configuration with the accepted values.
+- `double-join` appends a second participant event when a repeated join uses the same client ID.
+- `fake-live` replaces the source observation timestamp with processing time, making delayed telemetry appear fresh.
+- `wrong-drone` rewrites a drone's scoped video URL to the next drone in the incident inventory when multiple drones are present.
+- `replay-dupe` adds a second copy of the last visible message to a newly connected socket's initial state when messages exist.
+- `leak` disables private message/order filtering for incident Socket.IO state frames. HTTP state filtering remains unchanged.
+- Added backend unit coverage for default-off behavior and each injection path. This commit contains no `e2e/` changes.
+
+Verification:
+
+- `npm run typecheck` — passed for backend, simulator, frontend, and protocol.
+- `npm test` — passed: 10 test files, 47 tests.
+- Docker and `npm run verify` were not run as requested; bug detection against the running product remains UNTESTED until step 4's script is run.
+
+## Step 4 — Windows run-all script and bug report: next
+
+Create `scripts/run-all.ps1` to run five clean verifier repetitions, then each bug mode, collect real report paths/outcomes, stop on a clean-run failure, and restore the clean stack.

@@ -102,6 +102,7 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
     const state = await deps.incidents.setConnection(identity, true);
     if (!state) return socket.disconnect(true);
     socket.join(`incident:${identity.incidentId}`);
+    socket.data.replayPending = true;
     await publishIncidentState(incidentIo, deps.incidents, state);
     socket.on('disconnect', async () => {
       const anotherSocketIsConnected = [...incidentIo.sockets.values()].some((other) => {

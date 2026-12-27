@@ -21,6 +21,7 @@ services:
       PORT: "4000"
       SIM_SHARED_SECRET: ${SIM_SHARED_SECRET:-sim-secret}
       OPERATOR_KEY: ${OPERATOR_KEY:-local-operator-key}
+      BUG: ${BUG:-}
       INCIDENT_DATA_DIR: /data
       SIM_URL: http://simulator:4100
       CORS_ORIGIN: ${CORS_ORIGIN:-*}

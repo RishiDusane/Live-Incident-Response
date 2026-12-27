@@ -13,6 +13,7 @@ import { RetainedStore } from './socket/retained.js';
 import { attachSocket } from './socket/server.js';
 import { IncidentStore } from './incidents/store.js';
 import { incidentRouter } from './incidents/router.js';
+import type { BugMode } from './bug-injections.js';
 
 export interface AppOptions {
   simSharedSecret: string;
@@ -25,6 +26,7 @@ export interface AppOptions {
   videoWhepInternalUrl?: string;
   videoSampleFiles: string[];
   operatorKey?: string;
+  bugMode?: BugMode | null;
   incidentDataDir?: string;
 }
 
@@ -35,7 +37,11 @@ export function createApp(opts: AppOptions) {
   const httpServer = createServer(app);
   const retained = new RetainedStore();
   const operatorKey = opts.operatorKey ?? 'local-operator-key';
-  const incidents = new IncidentStore(opts.incidentDataDir ?? process.env.INCIDENT_DATA_DIR ?? join(process.cwd(), 'data'), operatorKey);
+  const incidents = new IncidentStore(
+    opts.incidentDataDir ?? process.env.INCIDENT_DATA_DIR ?? join(process.cwd(), 'data'),
+    operatorKey,
+    opts.bugMode ?? null,
+  );
   const sim = new SimClient(opts.simUrl);
   const startedAt = Date.now();
   let simConnected = false;

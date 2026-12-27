@@ -12,6 +12,7 @@ const { httpServer, sim, video } = createApp({
   videoWhepInternalUrl: config.videoWhepInternalUrl,
   videoSampleFiles: config.videoSampleFiles,
   operatorKey: config.operatorKey,
+  bugMode: config.bugMode,
   incidentDataDir: config.incidentDataDir,
 });
 

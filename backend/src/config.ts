@@ -1,4 +1,5 @@
 import { ORG_ID } from '@cockpit/protocol';
+import { parseBugMode } from './bug-injections.js';
 
 const env = process.env;
 
@@ -6,6 +7,7 @@ export const config = {
   port: Number(env.PORT ?? 4000),
   simSharedSecret: env.SIM_SHARED_SECRET ?? 'sim-secret',
   operatorKey: env.OPERATOR_KEY ?? 'local-operator-key',
+  bugMode: parseBugMode(env.BUG),
   incidentDataDir: env.INCIDENT_DATA_DIR ?? '/data',
   simUrl: env.SIM_URL ?? 'http://localhost:4100',
   corsOrigin: (env.CORS_ORIGIN ?? '*').split(','),

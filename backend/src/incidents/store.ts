@@ -3,6 +3,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto
 import { join } from 'node:path';
 import { applyIncidentEvent, audienceVisible, eventSigningString, foldEvents, GENESIS_HASH, THRESHOLDS } from '@cockpit/protocol';
 import type { Audience, EventType, IncidentEvent, IncidentState, MarkerGeometry, MarkerKind, TelemetryValue } from '@cockpit/protocol';
+import type { BugMode } from '../bug-injections.js';
 
 export interface IncidentIdentity {
   incidentId: string;
@@ -54,13 +55,15 @@ function equalHex(a: string, b: string): boolean {
 }
 
 export class IncidentStore {
+  readonly bugMode: BugMode | null;
   private readonly filePath: string;
   private readonly events = new Map<string, IncidentEvent[]>();
   private readonly states = new Map<string, IncidentState>();
   private readonly telemetry = new Map<string, Record<string, Record<string, TelemetryValue>>>();
   private readonly lastSampleAt = new Map<string, number>();
 
-  constructor(directory: string, private readonly operatorKey: string) {
+  constructor(directory: string, private readonly operatorKey: string, bugMode: BugMode | null = null) {
+    this.bugMode = bugMode;
     mkdirSync(directory, { recursive: true });
     this.filePath = join(directory, 'events.jsonl');
     this.load();
@@ -95,6 +98,17 @@ export class IncidentStore {
 
   private mac(value: string): string {
     return createHmac('sha256', this.operatorKey).update(value).digest('base64url');
+  }
+
+  private videoUrl(incidentId: string, deviceId: string): string {
+    const state = this.states.get(incidentId);
+    const droneIds = state?.droneIds ?? [];
+    let videoDeviceId = deviceId;
+    if (this.bugMode === 'wrong-drone' && droneIds.length > 1) {
+      const currentIndex = droneIds.indexOf(deviceId);
+      videoDeviceId = droneIds[(currentIndex + 1 + droneIds.length) % droneIds.length];
+    }
+    return `/api/incidents/${incidentId}/video/${encodeURIComponent(videoDeviceId)}/whep`;
   }
 
   private async append(
@@ -188,7 +202,7 @@ export class IncidentStore {
         const video = payload as { enabled?: unknown };
         nextPayload = {
           ...video,
-          url: video.enabled === true ? `/api/incidents/${incidentId}/video/${encodeURIComponent(deviceId)}/whep` : null,
+          url: video.enabled === true ? this.videoUrl(incidentId, deviceId) : null,
         };
       }
       byDevice[deviceId] = {
@@ -210,10 +224,11 @@ export class IncidentStore {
     if (!state || state.status !== 'live') return null;
 
     const prior = this.events.get(incidentId)?.find((event) => event.type === 'participant.joined' && event.clientId === clientId);
-    const participantId = prior ? String(prior.payload.participantId) : randomUUID();
+    const participantId = prior && this.bugMode !== 'double-join' ? String(prior.payload.participantId) : randomUUID();
     const participantToken = this.mac(`participant:${incidentId}:${participantId}`);
-    if (!prior) {
-      await this.append(incidentId, participantId, clientId, 'participant.joined', {
+    if (!prior || this.bugMode === 'double-join') {
+      const eventClientId = prior ? `${clientId}:duplicate:${randomUUID()}` : clientId;
+      await this.append(incidentId, participantId, eventClientId, 'participant.joined', {
         participantId,
         name,
         role,
@@ -245,10 +260,10 @@ export class IncidentStore {
         const video = payload as { enabled?: unknown };
         nextPayload = {
           ...video,
-          url: video.enabled === true ? `/api/incidents/${incidentId}/video/${encodeURIComponent(deviceId)}/whep` : null,
+          url: video.enabled === true ? this.videoUrl(incidentId, deviceId) : null,
         };
       }
-      const value = { ts: now, payload: nextPayload };
+      const value = { ts: this.bugMode === 'fake-live' ? Date.now() : now, payload: nextPayload };
       this.telemetry.set(incidentId, {
         ...byDevice,
         [deviceId]: { ...byAttribute, [attribute]: value },
