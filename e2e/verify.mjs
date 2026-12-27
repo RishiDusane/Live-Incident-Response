@@ -5,6 +5,7 @@ const appUrl = process.env.COCKPIT_URL ?? 'http://localhost:4010';
 const apiUrl = process.env.API_URL ?? 'http://localhost:4000';
 const operatorKey = process.env.OPERATOR_KEY ?? 'local-operator-key';
 const outputDir = 'test-results/verify';
+const browserOfflineThresholdMs = 3000;
 const configuredTimeout = Number(process.env.VERIFY_TIMEOUT_MS ?? 300000);
 const overallTimeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 300000;
 const report = { status: 'HEALTHY', startedAt: new Date().toISOString(), steps: [], violations: [], screenshots: [] };
@@ -608,6 +609,36 @@ try {
     }
     await expectMessageCopies(third, privateMessageClientId, 0, 'private message for a non-recipient');
     return 'three participants reconnected; authorized screens have one copy and non-recipient has none';
+  });
+
+  await step('VER-022', 'browser offline stops live indicators promptly and recovers online', async () => {
+    const telemetryFreshnessId = `freshness-${droneId}-global_position`;
+    await waitFreshness(responder, 'incident-connection', 'live', 10000);
+    await waitFreshness(responder, telemetryFreshnessId, 'live', 15000);
+    const offlineStartedAt = Date.now();
+    let offlineDetectedInMs = 0;
+    await responderContext.setOffline(true);
+    try {
+      await responder.waitForFunction(
+        ({ telemetryId }) => {
+          const connection = document.querySelector('[data-testid="incident-connection"]');
+          const telemetry = document.querySelector(`[data-testid="${telemetryId}"]`);
+          return connection?.getAttribute('data-freshness') === 'disconnected' &&
+            telemetry?.getAttribute('data-freshness') !== 'live';
+        },
+        { telemetryId: telemetryFreshnessId },
+        { timeout: browserOfflineThresholdMs },
+      );
+      offlineDetectedInMs = Date.now() - offlineStartedAt;
+    } finally {
+      await responderContext.setOffline(false);
+    }
+    if (offlineDetectedInMs > browserOfflineThresholdMs) {
+      throw new Error(`browser offline was reflected in ${offlineDetectedInMs}ms; limit is ${browserOfflineThresholdMs}ms`);
+    }
+    await waitFreshness(responder, 'incident-connection', 'live', 15000);
+    await waitFreshness(responder, telemetryFreshnessId, 'live', 15000);
+    return `connection and telemetry stopped showing live in ${offlineDetectedInMs}ms and recovered online`;
   });
 
   await step('VER-015', 'socket-delay marks old telemetry delayed and recovers', async () => {

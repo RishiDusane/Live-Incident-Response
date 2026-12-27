@@ -164,6 +164,7 @@ export function IncidentRoomPage() {
   const [reviewError, setReviewError] = useState('');
   const [error, setError] = useState('');
   const [socketConnected, setSocketConnected] = useState(false);
+  const [browserOnline, setBrowserOnline] = useState(() => navigator.onLine);
   const [now, setNow] = useState(Date.now());
   const [positionMessage, setPositionMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -178,18 +179,50 @@ export function IncidentRoomPage() {
     let active = true;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     const headers = { authorization: `Bearer ${token}` };
-    void request<{ state: IncidentState; owner: boolean; participantId: string }>(`/api/incidents/${incidentId}`, { headers })
-      .then((result) => {
-        if (!active) return;
-        setState(result.state);
-        setOwner(result.owner);
-        setParticipantId(result.participantId);
-      })
-      .catch((reason) => {
-        if (active) setError(reason instanceof Error ? reason.message : 'Incident could not be loaded');
-      });
+    let stateLoadSequence = 0;
+    const loadState = () => {
+      if (!navigator.onLine) return;
+      const sequence = ++stateLoadSequence;
+      void request<{ state: IncidentState; owner: boolean; participantId: string }>(`/api/incidents/${incidentId}`, { headers })
+        .then((result) => {
+          if (!active || sequence !== stateLoadSequence) return;
+          setState(result.state);
+          setOwner(result.owner);
+          setParticipantId(result.participantId);
+          setError('');
+        })
+        .catch((reason) => {
+          if (active && sequence === stateLoadSequence) {
+            setError(reason instanceof Error ? reason.message : 'Incident could not be loaded');
+          }
+        });
+    };
 
-    const socket = io(`${config.apiUrl}/incident`, { auth: { token }, transports: ['websocket'] });
+    const socket = io(`${config.apiUrl}/incident`, { auth: { token }, transports: ['websocket'], autoConnect: false });
+    const connectSocket = () => {
+      if (!active || !navigator.onLine || socket.connected || socket.active) return;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+      socket.connect();
+    };
+    const onOffline = () => {
+      stateLoadSequence += 1;
+      setBrowserOnline(false);
+      setSocketConnected(false);
+      setError('');
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+      socket.disconnect();
+    };
+    const onOnline = () => {
+      setBrowserOnline(true);
+      setError('');
+      loadState();
+      connectSocket();
+    };
+
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
     socket.on('incident:state', (next: IncidentState) => {
       if (active && next.id === incidentId) setState(next);
     });
@@ -212,24 +245,36 @@ export function IncidentRoomPage() {
     });
     socket.on('disconnect', (reason) => {
       setSocketConnected(false);
-      if (reason === 'io server disconnect') {
+      if (reason === 'io server disconnect' && navigator.onLine) {
         reconnectTimer = setTimeout(() => {
-          if (active) socket.connect();
+          reconnectTimer = null;
+          connectSocket();
         }, 1000);
       }
     });
     socket.on('connect_error', (reason) => {
       setSocketConnected(false);
       if (!active) return;
+      if (!navigator.onLine) return;
       setError(reason.message);
       if (!socket.active) {
         reconnectTimer = setTimeout(() => {
-          if (active && !socket.connected) socket.connect();
+          reconnectTimer = null;
+          connectSocket();
         }, 1500);
       }
     });
+    if (navigator.onLine) {
+      loadState();
+      connectSocket();
+    } else {
+      setBrowserOnline(false);
+      setSocketConnected(false);
+    }
     return () => {
       active = false;
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       socket.disconnect();
     };
@@ -330,6 +375,7 @@ export function IncidentRoomPage() {
   if (error && !state) {
     return <main className="incident-shell"><section className="incident-card"><h1>Incident unavailable</h1><p role="alert" data-testid="incident-error">{error}</p><Link to="/">Back</Link></section></main>;
   }
+  if (!state && !browserOnline) return <main className="incident-shell"><p data-testid="incident-loading">Offline. Waiting for a network connection…</p></main>;
   if (!state) return <main className="incident-shell"><p data-testid="incident-loading">Loading incident…</p></main>;
 
   return (

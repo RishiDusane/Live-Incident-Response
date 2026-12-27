@@ -32,7 +32,7 @@ export interface SocketHub {
 
 export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHub {
   const origin = deps.corsOrigin.includes('*') ? '*' : deps.corsOrigin;
-  const io = new Server(httpServer, { cors: { origin } });
+  const io = new Server(httpServer, { cors: { origin }, pingInterval: 4000, pingTimeout: 6000 });
   const incidentIo = io.of('/incident');
 
   const faults = () => deps.faults?.();
