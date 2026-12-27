@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
-import type { IncidentState, RoleName } from '@cockpit/protocol';
+import type { IncidentReviewTimeline, IncidentState, LateJoinSummary, RoleName } from '@cockpit/protocol';
 import { ROLES } from '@cockpit/protocol';
 import { config } from '../config';
 import { IncidentMap } from '../components/IncidentMap';
@@ -111,12 +111,12 @@ export function JoinIncidentPage() {
     setJoining(true);
     setError('');
     try {
-      const result = await request<{ state: IncidentState; participantToken: string }>('/api/incidents/join', {
+      const result = await request<{ state: IncidentState; participantToken: string; lateJoinSummary: LateJoinSummary }>('/api/incidents/join', {
         method: 'POST',
         body: JSON.stringify({ joinToken, clientId: clientId(), name, role }),
       });
       saveToken(result.state.id, result.participantToken);
-      navigate(`/incident/${result.state.id}`);
+      navigate(`/incident/${result.state.id}`, { state: { lateJoinSummary: result.lateJoinSummary } });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Join link could not be used');
     } finally {
@@ -153,10 +153,15 @@ export function JoinIncidentPage() {
 
 export function IncidentRoomPage() {
   const { incidentId = '' } = useParams();
+  const location = useLocation();
   const token = useMemo(() => localStorage.getItem(`${TOKEN_PREFIX}${incidentId}`) ?? '', [incidentId]);
+  const lateJoinSummary = (location.state as { lateJoinSummary?: LateJoinSummary } | null)?.lateJoinSummary ?? null;
   const [state, setState] = useState<IncidentState | null>(null);
   const [owner, setOwner] = useState(false);
   const [participantId, setParticipantId] = useState('');
+  const [review, setReview] = useState<IncidentReviewTimeline | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewError, setReviewError] = useState('');
   const [error, setError] = useState('');
   const [socketConnected, setSocketConnected] = useState(false);
   const [now, setNow] = useState(Date.now());
@@ -234,6 +239,28 @@ export function IncidentRoomPage() {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!owner || state?.status !== 'ended') return;
+    let active = true;
+    setReviewLoading(true);
+    setReviewError('');
+    void request<IncidentReviewTimeline>(`/api/incidents/${incidentId}/review`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+      .then((result) => {
+        if (active) setReview(result);
+      })
+      .catch((reason) => {
+        if (active) setReviewError(reason instanceof Error ? reason.message : 'Review record could not be loaded');
+      })
+      .finally(() => {
+        if (active) setReviewLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [incidentId, owner, state?.status, token]);
 
   async function reportPosition(position: { latitude: number; longitude: number }) {
     setPositionMessage('Sharing location…');
@@ -315,6 +342,26 @@ export function IncidentRoomPage() {
           </div>
           <span className={`incident-status ${state.status}`} data-testid="incident-status">{state.status}</span>
         </header>
+        {lateJoinSummary && (
+          <section className="incident-panel late-join-summary" data-testid="late-join-summary" aria-labelledby="late-summary-title">
+            <h2 id="late-summary-title">Scene summary</h2>
+            <p className="incident-muted">
+              Area radius: {lateJoinSummary.area.radiusM} m · version {lateJoinSummary.area.version}
+            </p>
+            <h3>Active boundaries</h3>
+            {lateJoinSummary.boundaries.length
+              ? <ul data-testid="late-summary-boundaries">{lateJoinSummary.boundaries.map((marker) => <li data-testid="late-summary-boundary" key={marker.id}>{marker.name}</li>)}</ul>
+              : <p className="incident-muted">No active boundaries.</p>}
+            <h3>Orders needing your acknowledgement</h3>
+            {lateJoinSummary.unackedOrders.length
+              ? <ul data-testid="late-summary-orders">{lateJoinSummary.unackedOrders.map((order) => <li data-testid="late-summary-order" key={order.id}>{order.text}</li>)}</ul>
+              : <p className="incident-muted">No outstanding orders.</p>}
+            <h3>Recent activity</h3>
+            {lateJoinSummary.recent.length
+              ? <ol data-testid="late-summary-events">{lateJoinSummary.recent.map((event) => <li data-seq={event.seq} key={event.seq}>{event.text}</li>)}</ol>
+              : <p className="incident-muted">No recent activity.</p>}
+          </section>
+        )}
         {owner && joinUrl && state.status === 'live' && (
           <div className="join-link-box">
             <label htmlFor="join-link">Responder invitation</label>
@@ -366,6 +413,31 @@ export function IncidentRoomPage() {
             socketConnected={socketConnected}
             onState={setState}
           />
+        )}
+        {owner && state.status === 'ended' && (
+          <section className="incident-panel" data-testid="review-timeline" aria-labelledby="review-title">
+            <h2 id="review-title">Read-only incident review</h2>
+            {reviewLoading && <p data-testid="review-loading">Loading review…</p>}
+            {reviewError && <p className="incident-error" role="alert" data-testid="review-error">{reviewError}</p>}
+            {review && (
+              <ol className="review-events">
+                {review.events.map((event) => (
+                  <li
+                    data-testid="review-event"
+                    data-seq={event.seq}
+                    data-event-type={event.type}
+                    data-actor-id={event.actorId}
+                    data-actor-name={event.actorName}
+                    key={event.seq}
+                  >
+                    <time dateTime={new Date(event.ts).toISOString()}>{new Date(event.ts).toLocaleString()}</time>
+                    <strong>{event.actorName}</strong>
+                    <span>{event.text}</span>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </section>
         )}
         <div className="incident-actions">
           {owner && state.status === 'live'

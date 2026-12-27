@@ -19,6 +19,9 @@
 6. If a browser loses its connection while sending a message, the browser keeps
    it in a local outbox and retries with the same client ID. The backend uses
    that ID to avoid appending the same action twice.
+7. A new responder receives a summary of recent visible activity, current
+   boundaries, and orders they have not acknowledged. After the owner ends the
+   incident, the owner can read an ordered timeline with actor attribution.
 
 ## Why these choices?
 

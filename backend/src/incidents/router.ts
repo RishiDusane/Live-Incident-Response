@@ -4,7 +4,7 @@ import type { Request, Response } from 'express';
 import type { Namespace } from 'socket.io';
 import { timingSafeEqual } from 'node:crypto';
 import { ROLES } from '@cockpit/protocol';
-import { filterState } from '@cockpit/protocol';
+import { canSeeEvent, filterState, lateJoinSummary, summarizeEvent } from '@cockpit/protocol';
 import type { Audience, IncidentState, MarkerGeometry, MarkerKind } from '@cockpit/protocol';
 import { IdempotencyConflictError, IncidentStore } from './store.js';
 import { publishIncidentState } from './broadcast.js';
@@ -150,10 +150,35 @@ export function incidentRouter(
       const identity = store.authenticate(result.participantToken);
       if (!identity) return res.status(500).json({ error: 'participant token could not be resolved' });
       await publish(result.state);
-      return res.status(200).json({ ...result, state: visibleState(result.state, identity.participantId) });
+      const state = visibleState(result.state, identity.participantId);
+      const summaryState = store.getState(state.id) ?? state;
+      const summary = lateJoinSummary(store.eventsFor(state.id), summaryState, identity.participantId, Date.now(), store.bugMode === 'leak');
+      return res.status(200).json({ ...result, state, lateJoinSummary: summary });
     } catch (error) {
       return failure(res, error);
     }
+  });
+
+  router.get('/:incidentId/review', (req, res) => {
+    const identity = store.authenticate(bearer(req) ?? '');
+    if (!identity || identity.incidentId !== req.params.incidentId) return res.status(401).json({ error: 'incident token required' });
+    if (!identity.owner) return res.status(403).json({ error: 'only the incident owner can review this record' });
+    const state = store.getState(identity.incidentId);
+    if (!state) return res.status(404).json({ error: 'incident not found' });
+    if (state.status !== 'ended' || state.endedAt === null) return res.status(409).json({ error: 'review is available after the incident ends' });
+
+    const participants = new Map(state.participants.map((participant) => [participant.id, participant.name]));
+    const events = store.eventsFor(identity.incidentId)
+      .filter((event) => canSeeEvent(identity.participantId, event, false))
+      .map((event) => ({
+        seq: event.seq,
+        ts: event.ts,
+        type: event.type,
+        actorId: event.actorId,
+        actorName: participants.get(event.actorId) ?? (event.actorId === 'system' ? 'System' : 'Unknown responder'),
+        text: summarizeEvent(event),
+      }));
+    return res.json({ incidentId: state.id, endedAt: state.endedAt, events });
   });
 
   router.get('/:incidentId', (req, res) => {

@@ -6,8 +6,9 @@ Cursor began the project and stopped after reaching its usage limit. Work was
 then handed to a VS Code assistant. The handoff instructions required an
 ordered, end-to-end implementation, reuse of the existing protocol, free/local
 dependencies, no runtime LLM or database service, and truthful test reporting.
-The implementation was divided into feature slices; the remaining late-join
-review and random-explorer work is still pending.
+The implementation was divided into feature slices. Late-join summary and
+owner-only review are implemented, but their browser scenarios are not yet
+verified; the seeded random explorer is still pending.
 
 The assistant/model names and versions are **TODO**; they were not recorded.
 
@@ -53,15 +54,16 @@ detected only if its expected verifier requirement fails.
 
 **Covered categories:** join/access boundaries, event-store idempotency and
 replay, telemetry/map, freshness, scoped video, markers, message privacy,
-orders/acknowledgement, offline retry, reconnect, and injected failure modes.
-Some categories are covered by unit tests; the live browser scenarios decide
-whether the running product exposes them correctly.
+orders/acknowledgement, offline retry, reconnect, late-join summary, ended review,
+and injected failure modes. Some categories are covered by unit tests; the live
+browser scenarios decide whether the running product exposes them correctly.
 
 **Not covered yet:** physical drone behavior, real incident networks, load or
 soak behavior, cross-browser compatibility, formal security review, and
-operational deployment. The expanded browser verifier and all five injected
-bug runs are currently UNTESTED. An earlier verifier version passed 18 steps;
-that result does not cover the current expanded scenarios.
+operational deployment. The expanded browser verifier (including late-join and
+review checks) and all five injected bug runs are currently UNTESTED. An earlier
+verifier version passed 18 steps; that result does not cover the current
+expanded scenarios.
 
 ## Bugs, cost, and flakiness
 
@@ -84,8 +86,8 @@ Specific AI model names/versions: **TODO**.
 
 1. Run five clean browser baselines, then every injected bug. Fix false
    positives or missed bugs and record actual report paths in `BUGS.md`.
-2. Implement late-join summary and owner-only read-only review timeline, then
-   add a deterministic seeded multi-user explorer for the same access,
-   messaging, reconnect, and attribution rules.
+2. Add a deterministic seeded multi-user explorer for the same access,
+   messaging, reconnect, and attribution rules; run browser scenarios for the
+   late-join summary and owner review.
 3. Rerun the full local checks, review mobile behavior, and update the
    documentation from observed results rather than assumptions.

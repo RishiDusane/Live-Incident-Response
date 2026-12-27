@@ -131,3 +131,19 @@ Verification:
 Verification:
 
 - Documentation-only step; no typecheck, unit test, Docker, or browser run performed.
+
+## Step 6 — late-join summary and ended review: IMPLEMENTED (typecheck/unit tests passed; browser UNTESTED)
+
+- Reused the protocol's existing privacy-aware `lateJoinSummary`; join responses now include the current area, active boundaries, visible outstanding orders, and recent visible events from the configured two-minute window.
+- The joining responder sees that summary in the incident UI. Private orders are excluded from the summary for non-recipients.
+- Added `GET /api/incidents/:incidentId/review`. It is available only to the incident owner after end, returns ordered event metadata with actor IDs/names and summaries, and filters private events using the protocol's recipient rules.
+- The ended owner page renders the record as a read-only timeline. Added a unit/API test for summary contents/privacy, pre-end rejection, owner-only access, ordering, attribution, and no event-store mutation.
+- Added browser scenarios `VER-020` and `VER-021` for late-join content and owner-only ordered/attributed review. They were not run because Docker and `npm run verify` are prohibited in this handoff.
+- Updated the README and API reference. The protocol/frontend/backend/typecheck and unit checks passed; end-to-end behavior remains UNTESTED.
+
+Verification:
+
+- `node --check e2e/verify.mjs` — passed.
+- `npm run typecheck` — passed for backend, simulator, frontend, and protocol.
+- `npm test` — passed: 10 test files, 48 tests across the four workspaces.
+- Docker and `npm run verify` — not run as requested; late-join and review browser scenarios are UNTESTED.

@@ -65,6 +65,12 @@ markers and no-go boundaries, send messages, and acknowledge urgent orders.
 Unsent messages and orders are kept in that browser's local outbox and retried
 when it reconnects.
 
+Late joiners are shown the current area, active boundaries, outstanding orders,
+and recent visible activity from the preceding two minutes. After the owner ends
+the incident, the owner page shows a read-only event timeline with sequence and
+actor attribution. The new late-join and review paths have not yet been run in
+the expanded browser verifier; see [PROGRESS.md](PROGRESS.md).
+
 Incident events are appended to a hash-chained JSONL file in the Docker
 `incident_data` volume. It is not a database service.
 

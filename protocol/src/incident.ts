@@ -204,6 +204,21 @@ export interface IncidentEvent {
   hash: string;
 }
 
+export interface IncidentReviewEvent {
+  seq: number;
+  ts: number;
+  type: EventType;
+  actorId: string;
+  actorName: string;
+  text: string;
+}
+
+export interface IncidentReviewTimeline {
+  incidentId: string;
+  endedAt: number;
+  events: IncidentReviewEvent[];
+}
+
 export function eventSigningString(event: Omit<IncidentEvent, 'hash'>): string {
   return JSON.stringify({
     seq: event.seq,

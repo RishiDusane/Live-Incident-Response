@@ -173,6 +173,8 @@ try {
   let privateMessageClientId = '';
   let publicMessageClientId = '';
   let queuedMessageClientId = '';
+  let lateContext;
+  let lateResponder;
   const observedVideoDeviceIds = [];
   owner.on('request', (request) => {
     const match = request.url().match(/\/api\/incidents\/[^/]+\/video\/([^/]+)\/whep/);
@@ -481,6 +483,42 @@ try {
     return 'order delivery was recorded and Ada acknowledgement reached the sender';
   });
 
+  await step('VER-020', 'late joiner receives current boundaries and outstanding orders', async () => {
+    const orderResponse = await owner.request.post(`${apiUrl}/api/incidents/${incidentId}/orders`, {
+      headers: { authorization: `Bearer ${ownerToken}` },
+      data: {
+        clientId: `e2e-late-order-${Date.now()}`,
+        text: 'Late join priority order',
+        audience: { type: 'all' },
+      },
+    });
+    if (!orderResponse.ok()) throw new Error(`late-join order returned HTTP ${orderResponse.status()}`);
+
+    lateContext = await browser.newContext({ viewport: { width: 380, height: 844 } });
+    lateResponder = await lateContext.newPage();
+    await lateResponder.goto(inviteUrl);
+    await lateResponder.getByTestId('join-name').fill('Dev');
+    await lateResponder.getByTestId('join-role').selectOption('paramedic');
+    const joinResponse = lateResponder.waitForResponse((response) =>
+      response.url() === `${apiUrl}/api/incidents/join` && response.request().method() === 'POST',
+    );
+    await lateResponder.getByTestId('join-incident').click();
+    const joined = await (await joinResponse).json();
+    await expectVisible(lateResponder.getByTestId('late-join-summary'), 'late-join summary was not shown');
+    await expectVisible(
+      lateResponder.getByTestId('late-summary-boundaries').getByTestId('late-summary-boundary').filter({ hasText: 'North exclusion revised' }),
+      'late-join summary omitted the current boundary',
+    );
+    await expectVisible(
+      lateResponder.getByTestId('late-summary-orders').getByTestId('late-summary-order').filter({ hasText: 'Late join priority order' }),
+      'late-join summary omitted the outstanding order',
+    );
+    if (!joined.lateJoinSummary.recent.some((event) => event.text === 'Order: Late join priority order')) {
+      throw new Error('late-join summary omitted recent order activity');
+    }
+    return `summary included ${joined.lateJoinSummary.boundaries.length} boundary and ${joined.lateJoinSummary.unackedOrders.length} outstanding order`;
+  });
+
   await step('VER-013', 'offline message resends once with its original client id', async () => {
     await responderContext.setOffline(true);
     await responder.getByTestId('incident-message-text').fill('Queued while offline');
@@ -575,6 +613,41 @@ try {
     return message;
   });
 
+  await step('VER-021', 'ended review is owner-only and orders events with actor attribution', async () => {
+    const ownerReview = await owner.request.get(`${apiUrl}/api/incidents/${incidentId}/review`, {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    if (!ownerReview.ok()) throw new Error(`owner review returned HTTP ${ownerReview.status()}`);
+    const record = await ownerReview.json();
+    const sequence = record.events.map((event) => event.seq);
+    if (sequence.some((seq, index) => index > 0 && seq <= sequence[index - 1])) {
+      throw new Error('review events were not in strictly increasing sequence order');
+    }
+    const adaJoin = record.events.find((event) => event.type === 'participant.joined' && event.actorName === 'Ada');
+    if (!adaJoin || !adaJoin.actorId) throw new Error('review timeline omitted Ada join attribution');
+    const ownerOrder = record.events.find((event) => event.type === 'order.post' && event.text === 'Order: Report to staging');
+    if (ownerOrder?.actorName !== 'Incident owner') throw new Error('review timeline did not attribute the staging order to its sender');
+
+    const participantReview = await owner.request.get(`${apiUrl}/api/incidents/${incidentId}/review`, {
+      headers: { authorization: `Bearer ${adaToken}` },
+    });
+    if (participantReview.status() !== 403) throw new Error(`participant review returned HTTP ${participantReview.status()}`);
+    const timeline = owner.getByTestId('review-timeline');
+    await expectVisible(timeline, 'owner review timeline was not rendered after incident end');
+    const adaRow = timeline.locator('[data-testid="review-event"][data-event-type="participant.joined"]').filter({ hasText: 'Ada joined as firefighter' });
+    if (await adaRow.getAttribute('data-actor-name') !== 'Ada') throw new Error('review UI did not attribute Ada join to Ada');
+    const rows = await timeline.getByTestId('review-event').evaluateAll((elements) =>
+      elements.map((element) => Number(element.getAttribute('data-seq'))),
+    );
+    if (rows.some((seq, index) => index > 0 && seq <= rows[index - 1])) {
+      throw new Error('rendered review timeline was not in sequence order');
+    }
+    if (await timeline.locator('button, input, textarea, select').count() !== 0) {
+      throw new Error('ended review timeline exposed an editing control');
+    }
+    return `${record.events.length} ordered events; Ada and owner actions attributed; participant access denied`;
+  });
+
   await step('VER-019', 'incident access is scoped to its bearer token', async () => {
     const noToken = await owner.request.get(`${apiUrl}/api/incidents/${incidentId}`);
     if (noToken.status() !== 401) throw new Error(`unauthenticated incident read returned ${noToken.status()}`);
@@ -614,6 +687,7 @@ try {
   });
 
   await responderContext.close();
+  if (lateContext) await lateContext.close();
   await thirdContext.close();
   await invalidContext.close();
   await cockpitContext.close();

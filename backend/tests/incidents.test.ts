@@ -153,6 +153,81 @@ describe('incident access and durable event store', () => {
     expect(rejectedJoin.status).toBe(404);
   });
 
+  it('gives late joiners a scoped summary and owners an ordered review after ending', async () => {
+    const app = makeApp(newDataDir());
+    const created = await request(app.app)
+      .post('/api/incidents')
+      .set('x-operator-key', OPERATOR_KEY)
+      .send({ clientId: 'review-create-001', title: 'Review exercise' });
+    const { incidentId, ownerToken, joinUrl } = created.body as { incidentId: string; ownerToken: string; joinUrl: string };
+    const joinToken = joinUrl.split('/').pop()!;
+    const ownerAuth = { authorization: `Bearer ${ownerToken}` };
+
+    const existing = await request(app.app).post('/api/incidents/join').send({
+      joinToken,
+      clientId: 'review-join-0001',
+      name: 'Bea',
+      role: 'paramedic',
+    });
+    const beaId = existing.body.state.participants.find((person: { name: string }) => person.name === 'Bea').id;
+    const boundary = await request(app.app)
+      .post(`/api/incidents/${incidentId}/markers`)
+      .set(ownerAuth)
+      .send({
+        clientId: 'review-marker-0001',
+        id: 'review-boundary',
+        name: 'River boundary',
+        kind: 'boundary',
+        geometry: { points: [{ latitude: 19, longitude: 72 }, { latitude: 19.1, longitude: 72 }, { latitude: 19, longitude: 72.1 }] },
+        assigneeIds: [],
+      });
+    expect(boundary.status).toBe(200);
+    const publicOrder = await request(app.app)
+      .post(`/api/incidents/${incidentId}/orders`)
+      .set(ownerAuth)
+      .send({ clientId: 'review-order-0001', text: 'Search the north bank', audience: { type: 'all' } });
+    expect(publicOrder.status).toBe(200);
+    const privateOrder = await request(app.app)
+      .post(`/api/incidents/${incidentId}/orders`)
+      .set(ownerAuth)
+      .send({ clientId: 'review-order-0002', text: 'Bea only', audience: { type: 'direct', participantId: beaId } });
+    expect(privateOrder.status).toBe(200);
+    expect((await request(app.app).get(`/api/incidents/${incidentId}/review`).set(ownerAuth)).status).toBe(409);
+
+    const lateJoin = await request(app.app).post('/api/incidents/join').send({
+      joinToken,
+      clientId: 'review-join-0002',
+      name: 'Ada',
+      role: 'firefighter',
+    });
+    expect(lateJoin.status).toBe(200);
+    expect(lateJoin.body.lateJoinSummary.boundaries.map((marker: { name: string }) => marker.name)).toContain('River boundary');
+    expect(lateJoin.body.lateJoinSummary.unackedOrders.map((order: { text: string }) => order.text)).toContain('Search the north bank');
+    expect(lateJoin.body.lateJoinSummary.unackedOrders.map((order: { text: string }) => order.text)).not.toContain('Bea only');
+    expect(lateJoin.body.lateJoinSummary.recent.map((event: { text: string }) => event.text)).toContain('Order: Search the north bank');
+    expect(lateJoin.body.lateJoinSummary.recent.map((event: { text: string }) => event.text)).not.toContain('Order: Bea only');
+
+    const ended = await request(app.app)
+      .post(`/api/incidents/${incidentId}/end`)
+      .set(ownerAuth)
+      .send({ clientId: 'review-end-0001' });
+    expect(ended.body.state.status).toBe('ended');
+    const lateAuth = { authorization: `Bearer ${lateJoin.body.participantToken}` };
+    expect((await request(app.app).get(`/api/incidents/${incidentId}/review`).set(lateAuth)).status).toBe(403);
+
+    const review = await request(app.app).get(`/api/incidents/${incidentId}/review`).set(ownerAuth);
+    expect(review.status).toBe(200);
+    const events = review.body.events as Array<{ seq: number; type: string; actorId: string; actorName: string; text: string }>;
+    expect(events.every((event, index) => index === 0 || event.seq > events[index - 1].seq)).toBe(true);
+    expect(events.find((event) => event.type === 'order.post' && event.text === 'Order: Search the north bank')?.actorName).toBe('Incident owner');
+    expect(events.find((event) => event.type === 'participant.joined' && event.actorName === 'Ada')?.actorId).toBe(
+      lateJoin.body.state.participants.find((person: { name: string }) => person.name === 'Ada').id,
+    );
+    const lastSeq = ended.body.state.lastSeq;
+    const afterReview = await request(app.app).get(`/api/incidents/${incidentId}`).set(ownerAuth);
+    expect(afterReview.body.state.lastSeq).toBe(lastSeq);
+  });
+
   it('requires an operator key for the legacy cockpit socket and reconstructs incidents after restart', async () => {
     const dataDir = newDataDir();
     const first = makeApp(dataDir);

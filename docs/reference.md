@@ -45,8 +45,9 @@ checks; participant incident routes use a bearer token.
 | DELETE | `/control/fault` | | Clear every fault |
 | DELETE | `/control/fault/:kind?deviceId=` | | Clear one fault |
 | POST | `/incidents` | `{ clientId, title?, location? }` plus `x-operator-key` | Create an incident and return its owner token and join link |
-| POST | `/incidents/join` | `{ clientId, joinToken, name, role }` | Join a live incident and receive its participant token |
+| POST | `/incidents/join` | `{ clientId, joinToken, name, role }` | Join a live incident and receive its participant token, scoped state, and two-minute `lateJoinSummary` |
 | GET | `/incidents/:incidentId` | `Authorization: Bearer <token>` | Read one authorized incident, roster, and its telemetry |
+| GET | `/incidents/:incidentId/review` | Owner bearer token; incident must be ended | Read the owner's privacy-filtered, ordered review timeline; participants are denied |
 | POST | `/incidents/:incidentId/leave` | `{ clientId }` plus bearer token | Leave as an active participant |
 | POST | `/incidents/:incidentId/position` | `{ clientId, latitude, longitude }` plus bearer token | Report the active participant's position |
 | POST | `/incidents/:incidentId/markers` | `{ clientId, id, name, kind, geometry, assigneeIds? }` plus bearer token | Create or version a shared marker/boundary |
