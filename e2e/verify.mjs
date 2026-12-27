@@ -613,6 +613,7 @@ try {
 
   await step('VER-022', 'browser offline stops live indicators promptly and recovers online', async () => {
     const telemetryFreshnessId = `freshness-${droneId}-global_position`;
+        await responder.getByTestId('incident-drone-select').selectOption(droneId);
     await waitFreshness(responder, 'incident-connection', 'live', 10000);
     await waitFreshness(responder, telemetryFreshnessId, 'live', 15000);
     const offlineStartedAt = Date.now();
