@@ -107,6 +107,19 @@ Verification:
 - `npm test` — passed: 10 test files, 47 tests.
 - Docker and `npm run verify` were not run as requested; bug detection against the running product remains UNTESTED until step 4's script is run.
 
-## Step 4 — Windows run-all script and bug report: next
+## Step 4 — Windows run-all script and bug report: implemented; run outcomes UNTESTED
 
-Create `scripts/run-all.ps1` to run five clean verifier repetitions, then each bug mode, collect real report paths/outcomes, stop on a clean-run failure, and restore the clean stack.
+- Added `scripts/run-all.ps1`: it builds/starts the clean stack, waits up to 120 seconds for `/api/health`, then runs five clean `npm run verify` executions.
+- It stops after the first failed clean run, still restores the backend with `BUG` empty, and records the remaining runs as UNTESTED.
+- For each bug, it sets `BUG` only for Compose backend recreation, waits for health, removes `BUG` from the verifier process environment, runs verification, archives the report/screenshots, and records whether the expected requirement ID failed.
+- It restores the backend to the clean configuration at the end. Artifacts stay under ignored `test-results/run-all/`.
+- Added `BUGS.md` with current UNTESTED status; the script updates the table with actual exit codes, verifier outcomes, failing requirement IDs, and archived report paths when run.
+
+Verification:
+
+- PowerShell 5 parser check — passed without executing the script.
+- Docker and `scripts/run-all.ps1` were not run as requested. All five clean baselines and all injected bug outcomes remain UNTESTED.
+
+## Step 5 — project documentation: next
+
+Update README run/join/test/bug instructions and add factual `DESIGN_DRAFT.md` and simple-English `EXPLAIN.md`.
