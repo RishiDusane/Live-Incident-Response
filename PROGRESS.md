@@ -147,3 +147,18 @@ Verification:
 - `npm run typecheck` — passed for backend, simulator, frontend, and protocol.
 - `npm test` — passed: 10 test files, 48 tests across the four workspaces.
 - Docker and `npm run verify` — not run as requested; late-join and review browser scenarios are UNTESTED.
+
+## Step 7 — seeded multi-user explorer: IMPLEMENTED (syntax/typecheck/unit tests passed; live run UNTESTED)
+
+- Added `npm run explore`, backed by `e2e/explorer.mjs`. It creates an incident and multiple isolated Chrome contexts, joins through the UI, and performs bounded seeded actions using only public HTTP endpoints.
+- The seed is printed at startup and in step output; `EXPLORER_SEED` replays a run and `EXPLORER_STEPS` selects 1–100 random actions. Reports and failure screenshots go under `test-results/explorer/`.
+- After each random action it checks authorized incident access, cross-incident denial, roster consistency, hash-chain status, state sequence monotonicity, drone video URL scoping, marker and position sharing, message/order visibility and uniqueness, sender/content attribution, order acknowledgements, and UI convergence. Repeated joins and message retries use their original client IDs to test idempotency.
+- The scenario also checks browser offline/reconnect without message duplicates, late-join summary contents, and owner-only ordered review attribution.
+- Updated README, API reference, design draft, and simple-English explanation with the explorer command and honest runtime status.
+
+Verification:
+
+- `node --check e2e/explorer.mjs` — passed.
+- `npm run typecheck` — passed for backend, simulator, frontend, and protocol.
+- `npm test` — passed: 10 test files, 48 tests across the four workspaces.
+- The explorer, Docker stack, and `npm run verify` were not run as requested. Browser behavior and the explorer report are UNTESTED until run locally.

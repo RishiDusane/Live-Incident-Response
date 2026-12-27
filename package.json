@@ -13,6 +13,7 @@
     "dev:simulator": "npm run dev -w simulator",
     "dev:frontend": "npm run dev -w frontend",
     "verify": "node e2e/verify.mjs",
+    "explore": "node e2e/explorer.mjs",
     "test": "npm run test -w backend -w simulator -w frontend -w protocol",
     "typecheck": "npm run typecheck -w backend -w simulator -w frontend -w protocol"
   },

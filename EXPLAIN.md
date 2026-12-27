@@ -22,6 +22,9 @@
 7. A new responder receives a summary of recent visible activity, current
    boundaries, and orders they have not acknowledged. After the owner ends the
    incident, the owner can read an ordered timeline with actor attribution.
+8. The seeded explorer creates several browser users, chooses actions from a
+   repeatable pseudo-random sequence, and checks access, shared state, privacy,
+   duplicates, reconnect, and attribution rules after each operation.
 
 ## Why these choices?
 

@@ -113,6 +113,19 @@ The script stops on a failed clean baseline, records each report path and
 outcome in `BUGS.md`, and restores the backend with `BUG` empty. The verifier
 process does not receive the selected bug mode.
 
+For a seeded multi-user browser/API exploration, run:
+
+```powershell
+$env:EXPLORER_SEED = "12345"
+$env:EXPLORER_STEPS = "24"
+npm run explore
+```
+
+The explorer prints its seed, checks shared-state/access/privacy/idempotency
+rules after each action, and writes a report under `test-results/explorer/`.
+Omit `EXPLORER_SEED` to generate and print a seed; reuse that value to repeat
+the same action sequence. This explorer has not yet been run against the stack.
+
 ## 5. Your first change
 
 Keep `docker compose watch` running and the cockpit open. Three steps, each

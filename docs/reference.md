@@ -144,6 +144,14 @@ archives each report under `test-results/run-all/` and updates `BUGS.md`. The
 current runtime outcomes are listed there and must not be inferred from unit
 tests alone.
 
+`npm run explore` runs a seeded multi-user browser/API explorer. Set
+`EXPLORER_SEED` to replay its random action sequence and `EXPLORER_STEPS` to
+choose 1–100 actions. It checks access isolation, shared state, drone video URL
+scoping, marker/position propagation, message/order privacy and idempotency,
+reconnect, late join, and review ordering. It writes its seed/report to
+`test-results/explorer/`. The
+explorer is implemented but has not been run against the live stack.
+
 The MediaMTX WHEP port is loopback-only in Compose. The legacy cockpit negotiates
 video through the backend with the operator key; the direct MediaMTX API port is
 also loopback-only.
