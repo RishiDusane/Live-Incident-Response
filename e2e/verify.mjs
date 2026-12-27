@@ -110,6 +110,49 @@ async function expectMessageCopies(page, clientId, expected, label) {
   if (count !== expected) throw new Error(`${label} appeared ${count} times; expected ${expected}`);
 }
 
+async function observeDuplicateMessages(page) {
+  await page.evaluate(() => {
+    const root = document.querySelector('[data-testid="incident-messages"]');
+    if (!root) throw new Error('incident message list is not mounted');
+    const duplicateIds = new Set();
+    const itemsIn = (nodes) => nodes.filter((node) =>
+      node instanceof Element && node.matches('li[data-client-id]'),
+    );
+    const recordDuplicates = (items) => {
+      const counts = new Map();
+      for (const item of items) {
+        const id = item.getAttribute('data-client-id');
+        if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+      for (const [id, count] of counts) {
+        if (count > 1) duplicateIds.add(id);
+      }
+    };
+    const observer = new MutationObserver((records) => {
+      const currentItems = new Set(root.querySelectorAll('li[data-client-id]'));
+      const intermediateItems = new Set(currentItems);
+      // Reconstruct each child-list state so a transient duplicate cannot disappear before the observer callback.
+      for (const record of [...records].reverse()) {
+        for (const item of itemsIn([...record.addedNodes])) intermediateItems.delete(item);
+        for (const item of itemsIn([...record.removedNodes])) intermediateItems.add(item);
+      }
+      for (const record of records) {
+        for (const item of itemsIn([...record.removedNodes])) intermediateItems.delete(item);
+        for (const item of itemsIn([...record.addedNodes])) intermediateItems.add(item);
+        recordDuplicates(intermediateItems);
+      }
+      recordDuplicates(currentItems);
+    });
+    observer.observe(root, { childList: true });
+    recordDuplicates(root.querySelectorAll('li[data-client-id]'));
+    window.__incidentMessageDuplicateMonitor = { observer, duplicateIds };
+  });
+}
+
+async function observedDuplicateMessageIds(page) {
+  return page.evaluate(() => [...(window.__incidentMessageDuplicateMonitor?.duplicateIds ?? [])]);
+}
+
 const overallTimer = setTimeout(() => {
   overallTimedOut = true;
   report.status = 'VIOLATIONS';
@@ -543,13 +586,20 @@ try {
   });
 
   await step('VER-014', 'reconnects participants without duplicating any message on any screen', async () => {
+    const pages = [owner, responder, third];
+    for (const page of pages) await observeDuplicateMessages(page);
     await withFault(owner, { kind: 'socket-refuse', seconds: 2 }, async () => {
       await waitFreshness(owner, 'incident-connection', 'disconnected', 5000);
       await waitFreshness(owner, 'incident-connection', 'live', 12000);
       await waitFreshness(responder, 'incident-connection', 'live', 12000);
       await waitFreshness(third, 'incident-connection', 'live', 12000);
     });
-    for (const page of [owner, responder, third]) {
+    await Promise.all(pages.map((page) => page.waitForTimeout(250)));
+    for (const page of pages) {
+      const duplicates = await observedDuplicateMessageIds(page);
+      if (duplicates.length) throw new Error(`message clientId(s) appeared more than once during or after reconnect: ${duplicates.join(', ')}`);
+    }
+    for (const page of pages) {
       await expectMessageCopies(page, publicMessageClientId, 1, 'all-recipient message');
       await expectMessageCopies(page, queuedMessageClientId, 1, 'offline resent message');
     }
