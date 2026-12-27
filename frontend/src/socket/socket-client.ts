@@ -15,7 +15,7 @@ export class SocketClient {
   private handlers = new Map<string, Set<Handler>>();
   private statusListeners = new Set<(s: SocketStatus) => void>();
 
-  connect(url: string, orgId: string, operatorKey = 'local-operator-key'): void {
+  connect(url: string, orgId: string, operatorKey: string): void {
     if (this.socket) this.disconnect();
     this.setStatus('connecting');
     const socket = io(url, {

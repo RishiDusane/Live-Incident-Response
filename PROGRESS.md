@@ -61,6 +61,19 @@ Verification:
 - `npm test` — passed: 9 test files, 42 tests.
 - `npm run verify` — passed: 18 steps, `HEALTHY`, 8 screenshots in `test-results/verify/`.
 
-## Slice 4 — next
+## Step 1 — operator key entry: DONE (typecheck and unit tests verified; runtime UNTESTED)
 
-Add opt-in environment-driven bug injections (double-join, fake-live, wrong-drone, replay-dupe, leak), keep tests unchanged in the bug commit, establish five clean runs first, then verify and document every injected bug.
+- The legacy control dashboard now asks for an operator key and supplies it to the Socket.IO handshake.
+- `/cockpit` starts at a password input, validates the entered key through the protected devices endpoint, then connects the legacy socket. WHEP requests use the same in-memory key.
+- Removed the operator key from frontend runtime/build configuration and `config.js`; the operator must type it. The incident-creation key field also starts empty.
+- Updated the socket-client unit test to require and assert an explicitly supplied key, and the backend dashboard test to check its key-entry UI.
+
+Verification:
+
+- `npm run typecheck` — passed for backend, simulator, frontend, and protocol.
+- `npm test` — passed: 9 test files, 42 tests.
+- Docker/browser runtime checks were not run as requested; dashboard/cockpit behavior remains UNTESTED in a running browser.
+
+## Step 2 — verifier improvements: next
+
+Make each failed scenario write its requirement id, steps, and screenshot while allowing later scenarios to continue; clear faults per scenario, print progress, and add an overall timeout. Add the general video identity/frame-progress, private-data, reconnect de-duplication, and control-panel connection checks.

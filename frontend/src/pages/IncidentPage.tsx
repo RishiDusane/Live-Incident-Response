@@ -39,7 +39,7 @@ export function IncidentHomePage() {
   const [title, setTitle] = useState('');
   const [latitude, setLatitude] = useState('18.5613');
   const [longitude, setLongitude] = useState('73.6944');
-  const [operatorKey, setOperatorKey] = useState(config.operatorKey);
+  const [operatorKey, setOperatorKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 

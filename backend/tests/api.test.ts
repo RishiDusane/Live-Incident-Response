@@ -48,6 +48,8 @@ describe('http', () => {
     const d = await request(app.app).get('/dashboard');
     expect(d.status).toBe(200);
     expect(d.text).toContain('Cockpit Control Panel');
+    expect(d.text).toContain('data-testid="dash-operator-key"');
+    expect(d.text).toContain('operatorKey: state.operatorKey');
   });
 
   it('validates control bodies and reports 502 when the simulator is unreachable', async () => {

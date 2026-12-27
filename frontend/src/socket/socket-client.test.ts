@@ -31,6 +31,8 @@ vi.mock('socket.io-client', () => ({ io: (...args: unknown[]) => ioMock(...args)
 import { DEVICES_TOPIC } from '@cockpit/protocol';
 import { SocketClient } from './socket-client';
 
+const OPERATOR_KEY = 'operator-secret';
+
 describe('SocketClient', () => {
   beforeEach(() => {
     fake.connected = false;
@@ -43,16 +45,16 @@ describe('SocketClient', () => {
     ioMock.mockClear();
   });
 
-  it('connects with the org-id and local operator key in the handshake', () => {
+  it('connects with the org-id and operator key supplied by the operator', () => {
     const client = new SocketClient();
-    client.connect('http://x', 'org');
-    expect(ioMock).toHaveBeenCalledWith('http://x', expect.objectContaining({ auth: { 'org-id': 'org', operatorKey: 'local-operator-key' } }));
+    client.connect('http://x', 'org', OPERATOR_KEY);
+    expect(ioMock).toHaveBeenCalledWith('http://x', expect.objectContaining({ auth: { 'org-id': 'org', operatorKey: OPERATOR_KEY } }));
     expect(client.status).toBe('connecting');
   });
 
   it('ref-counts Subscribe/Unsubscribe per topic and dispatches payloads', () => {
     const client = new SocketClient();
-    client.connect('http://x', 'org');
+    client.connect('http://x', 'org', OPERATOR_KEY);
     fake.connected = true;
     fake.fire('connect');
     expect(client.status).toBe('connected');
@@ -76,7 +78,7 @@ describe('SocketClient', () => {
 
   it('treats the devices topic like any other topic', () => {
     const client = new SocketClient();
-    client.connect('http://x', 'org');
+    client.connect('http://x', 'org', OPERATOR_KEY);
     fake.connected = true;
     fake.fire('connect');
 
@@ -91,7 +93,7 @@ describe('SocketClient', () => {
 
   it('re-emits Subscribe for every topic on (re)connect', () => {
     const client = new SocketClient();
-    client.connect('http://x', 'org');
+    client.connect('http://x', 'org', OPERATOR_KEY);
     client.subscribe('t1', () => undefined);
     client.subscribe('t2', () => undefined);
     expect(fake.emit).not.toHaveBeenCalled();
@@ -105,7 +107,7 @@ describe('SocketClient', () => {
     const client = new SocketClient();
     const statuses: string[] = [];
     client.onStatus((s) => statuses.push(s));
-    client.connect('http://x', 'org');
+    client.connect('http://x', 'org', OPERATOR_KEY);
     fake.fire('connect_error', new Error('boom'));
     expect(client.status).toBe('reconnecting');
     const reconnectFailed = (fake.io.on.mock.calls as Array<[string, () => void]>).filter(([e]) => e === 'reconnect_failed').pop();
@@ -116,7 +118,7 @@ describe('SocketClient', () => {
   it('reconnects by itself after a server-side disconnect (fault injection / restart)', () => {
     vi.useFakeTimers();
     const client = new SocketClient();
-    client.connect('http://x', 'org');
+    client.connect('http://x', 'org', OPERATOR_KEY);
     fake.fire('connect');
     fake.fire('disconnect', 'io server disconnect');
     expect(client.status).toBe('reconnecting');
@@ -129,7 +131,7 @@ describe('SocketClient', () => {
   it('re-kicks the connection after a middleware rejection (socket-refuse fault)', () => {
     vi.useFakeTimers();
     const client = new SocketClient();
-    client.connect('http://x', 'org');
+    client.connect('http://x', 'org', OPERATOR_KEY);
     fake.active = false;
     fake.fire('connect_error', new Error('unavailable'));
     expect(client.status).toBe('reconnecting');
