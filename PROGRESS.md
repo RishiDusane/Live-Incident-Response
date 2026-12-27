@@ -44,4 +44,23 @@ Known scope limits: the incident map is a local schematic, not a tiled basemap. 
 
 ## Slice 3 — next
 
-Implement versioned markers/no-go boundaries, all/selected messages, urgent orders with delivery/acknowledgement, and offline outbox resend with browser-level verification.
+## Slice 3 — shared markers, communication, and offline resend: DONE (verified)
+
+Implemented and verified against the running Docker stack:
+
+- Participants can add/update map point markers and polygon no-go boundaries. Reusing an id creates a new version and retires the prior version; both users see the same versioned geometry.
+- Participants can send messages to everyone or selected people. The server filters private messages/orders in HTTP responses and per-socket state updates.
+- Urgent orders record connected-recipient receipt and allow addressed participants to acknowledge; delivery and acknowledgement are appended to the JSONL event chain.
+- Failed message/order sends persist in a per-incident browser outbox and retry after reconnection with their original `clientId`.
+- Playwright uses three separate browser contexts to verify marker sharing/versioning, recipient privacy, all-user delivery, order acknowledgement, offline resend without duplicates, plus the prior slice checks.
+
+Verification:
+
+- `docker compose up --build -d` — passed; backend healthy, simulator connected, video up.
+- `npm run typecheck` — passed for all four workspaces.
+- `npm test` — passed: 9 test files, 42 tests.
+- `npm run verify` — passed: 18 steps, `HEALTHY`, 8 screenshots in `test-results/verify/`.
+
+## Slice 4 — next
+
+Add opt-in environment-driven bug injections (double-join, fake-live, wrong-drone, replay-dupe, leak), keep tests unchanged in the bug commit, establish five clean runs first, then verify and document every injected bug.

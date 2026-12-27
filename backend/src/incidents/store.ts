@@ -1,8 +1,8 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
-import { applyIncidentEvent, eventSigningString, foldEvents, GENESIS_HASH, THRESHOLDS } from '@cockpit/protocol';
-import type { EventType, IncidentEvent, IncidentState, TelemetryValue } from '@cockpit/protocol';
+import { applyIncidentEvent, audienceVisible, eventSigningString, foldEvents, GENESIS_HASH, THRESHOLDS } from '@cockpit/protocol';
+import type { Audience, EventType, IncidentEvent, IncidentState, MarkerGeometry, MarkerKind, TelemetryValue } from '@cockpit/protocol';
 
 export interface IncidentIdentity {
   incidentId: string;
@@ -325,6 +325,84 @@ export class IncidentStore {
     const participant = state?.participants.find((entry) => entry.id === identity.participantId);
     if (!state || state.status !== 'live' || !participant || participant.leftAt !== null) return null;
     await this.append(identity.incidentId, identity.participantId, clientId, 'position.report', { latitude, longitude });
+    return this.getState(identity.incidentId);
+  }
+
+  async upsertMarker(
+    identity: IncidentIdentity,
+    clientId: string,
+    marker: { id: string; name: string; kind: MarkerKind; geometry: MarkerGeometry; assigneeIds: string[] },
+  ): Promise<IncidentState | null> {
+    const state = this.getState(identity.incidentId);
+    const participant = state?.participants.find((entry) => entry.id === identity.participantId);
+    if (!state || state.status !== 'live' || !participant || participant.leftAt !== null) return null;
+    await this.append(identity.incidentId, identity.participantId, clientId, 'marker.upsert', marker);
+    return this.getState(identity.incidentId);
+  }
+
+  private audienceAllowed(state: IncidentState, senderId: string, audience: Audience): boolean {
+    if (audience.type === 'all') return true;
+    const ids = audience.type === 'direct' ? [audience.participantId] : audience.participantIds;
+    const active = new Set(state.participants.filter((person) => person.leftAt === null).map((person) => person.id));
+    return ids.length > 0 && new Set(ids).size === ids.length && ids.every((id) => id !== senderId && active.has(id));
+  }
+
+  async postMessage(identity: IncidentIdentity, clientId: string, text: string, audience: Audience): Promise<IncidentState | null> {
+    const state = this.getState(identity.incidentId);
+    const participant = state?.participants.find((entry) => entry.id === identity.participantId);
+    if (!state || state.status !== 'live' || !participant || participant.leftAt !== null || !this.audienceAllowed(state, identity.participantId, audience)) return null;
+    await this.append(identity.incidentId, identity.participantId, clientId, 'message.post', {
+      id: randomUUID(),
+      text,
+      audience,
+    });
+    return this.getState(identity.incidentId);
+  }
+
+  async postOrder(identity: IncidentIdentity, clientId: string, text: string, audience: Audience): Promise<IncidentState | null> {
+    const state = this.getState(identity.incidentId);
+    const participant = state?.participants.find((entry) => entry.id === identity.participantId);
+    if (!state || state.status !== 'live' || !participant || participant.leftAt !== null || !this.audienceAllowed(state, identity.participantId, audience)) return null;
+    await this.append(identity.incidentId, identity.participantId, clientId, 'order.post', {
+      id: randomUUID(),
+      text,
+      audience,
+    });
+    return this.getState(identity.incidentId);
+  }
+
+  async acknowledgeOrder(identity: IncidentIdentity, clientId: string, orderId: string): Promise<IncidentState | null> {
+    const state = this.getState(identity.incidentId);
+    const participant = state?.participants.find((entry) => entry.id === identity.participantId);
+    const order = state?.orders.find((entry) => entry.id === orderId);
+    if (
+      !state || state.status !== 'live' || !participant || participant.leftAt !== null ||
+      !order || order.fromId === identity.participantId || !audienceVisible(order.audience, identity.participantId)
+    ) return null;
+    await this.append(identity.incidentId, identity.participantId, clientId, 'order.ack', { orderId });
+    return this.getState(identity.incidentId);
+  }
+
+  async markDelivered(identity: IncidentIdentity): Promise<IncidentState | null> {
+    const state = this.getState(identity.incidentId);
+    const participant = state?.participants.find((entry) => entry.id === identity.participantId);
+    if (!state || state.status !== 'live' || !participant || participant.leftAt !== null || !participant.connected) return state;
+    for (const message of state.messages) {
+      if (message.fromId === participant.id || !audienceVisible(message.audience, participant.id) || message.deliveredTo.includes(participant.id)) continue;
+      await this.append(state.id, participant.id, `message-delivered:${message.id}:${participant.id}`, 'message.delivered', {
+        messageId: message.id,
+        participantId: participant.id,
+      });
+    }
+    const latest = this.getState(identity.incidentId);
+    if (!latest) return null;
+    for (const order of latest.orders) {
+      if (order.fromId === participant.id || !audienceVisible(order.audience, participant.id) || order.receivedBy.includes(participant.id)) continue;
+      await this.append(latest.id, participant.id, `order-received:${order.id}:${participant.id}`, 'order.received', {
+        orderId: order.id,
+        participantId: participant.id,
+      });
+    }
     return this.getState(identity.incidentId);
   }
 

@@ -48,6 +48,10 @@ checks; participant incident routes use a bearer token.
 | GET | `/incidents/:incidentId` | `Authorization: Bearer <token>` | Read one authorized incident, roster, and its telemetry |
 | POST | `/incidents/:incidentId/leave` | `{ clientId }` plus bearer token | Leave as an active participant |
 | POST | `/incidents/:incidentId/position` | `{ clientId, latitude, longitude }` plus bearer token | Report the active participant's position |
+| POST | `/incidents/:incidentId/markers` | `{ clientId, id, name, kind, geometry, assigneeIds? }` plus bearer token | Create or version a shared marker/boundary |
+| POST | `/incidents/:incidentId/messages` | `{ clientId, text, audience }` plus bearer token | Send an all-participant or selected-recipient message |
+| POST | `/incidents/:incidentId/orders` | `{ clientId, text, audience }` plus bearer token | Send an urgent order |
+| POST | `/incidents/:incidentId/orders/:orderId/ack` | `{ clientId }` plus bearer token | Acknowledge an order addressed to this participant |
 | POST | `/incidents/:incidentId/end` | `{ clientId }` plus owner bearer token | End the incident |
 | POST | `/incidents/:incidentId/video/:deviceId/whep` | SDP offer plus incident bearer token | Negotiate video only for a drone assigned to that incident |
 | POST | `/operator/video/:deviceId/whep` | SDP offer plus `x-operator-key` | Authenticated legacy cockpit WHEP negotiation |
@@ -116,6 +120,15 @@ creation. Its current values are memory-resident and refreshed from simulator
 publishes; periodic drone samples and participant position reports are retained
 in the event log. The incident video URL is a bearer-protected backend proxy,
 not the public MediaMTX endpoint.
+
+Messages and orders accept `audience: { type: "all" }`,
+`{ type: "direct", participantId }`, or
+`{ type: "group", participantIds }`. Both HTTP responses and incident socket
+state updates filter messages/orders for the authenticated participant. Message
+delivery and order receipt/acknowledgement are appended as incident events.
+Marker edits reuse an id and create a higher version while retiring the prior
+version. The browser keeps unsent messages/orders in a per-incident local
+outbox and retries them with their original `clientId` after reconnection.
 
 The incident room freshness labels use the shared thresholds in
 `protocol/src/thresholds.ts`. Video is considered live only while browser video

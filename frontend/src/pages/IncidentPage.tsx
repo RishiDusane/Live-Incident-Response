@@ -7,6 +7,7 @@ import { ROLES } from '@cockpit/protocol';
 import { config } from '../config';
 import { IncidentMap } from '../components/IncidentMap';
 import { IncidentDronePanel } from '../components/IncidentDronePanel';
+import { IncidentComms } from '../components/IncidentComms';
 
 const TOKEN_PREFIX = 'lir-token:';
 const JOIN_PREFIX = 'lir-join:';
@@ -155,6 +156,7 @@ export function IncidentRoomPage() {
   const token = useMemo(() => localStorage.getItem(`${TOKEN_PREFIX}${incidentId}`) ?? '', [incidentId]);
   const [state, setState] = useState<IncidentState | null>(null);
   const [owner, setOwner] = useState(false);
+  const [participantId, setParticipantId] = useState('');
   const [error, setError] = useState('');
   const [socketConnected, setSocketConnected] = useState(false);
   const [now, setNow] = useState(Date.now());
@@ -171,11 +173,12 @@ export function IncidentRoomPage() {
     let active = true;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     const headers = { authorization: `Bearer ${token}` };
-    void request<{ state: IncidentState; owner: boolean }>(`/api/incidents/${incidentId}`, { headers })
+    void request<{ state: IncidentState; owner: boolean; participantId: string }>(`/api/incidents/${incidentId}`, { headers })
       .then((result) => {
         if (!active) return;
         setState(result.state);
         setOwner(result.owner);
+        setParticipantId(result.participantId);
       })
       .catch((reason) => {
         if (active) setError(reason instanceof Error ? reason.message : 'Incident could not be loaded');
@@ -247,6 +250,19 @@ export function IncidentRoomPage() {
     }
   }
 
+  async function upsertMarker(marker: { id: string; name: string; kind: 'point' | 'boundary'; geometry: { points: { latitude: number; longitude: number }[] } }) {
+    try {
+      const result = await request<{ state: IncidentState }>(`/api/incidents/${incidentId}/markers`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ...marker, clientId: clientId(), assigneeIds: [] }),
+      });
+      setState(result.state);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Marker could not be saved');
+    }
+  }
+
   function shareDeviceLocation() {
     if (!navigator.geolocation) {
       setPositionMessage('Location is unavailable here. Tap the map to set it manually.');
@@ -313,7 +329,7 @@ export function IncidentRoomPage() {
           <h2 id="roster-title">Responders <span data-testid="roster-count">{state.participants.filter((person) => person.leftAt === null).length}</span></h2>
           <ul className="responder-list" data-testid="responder-roster">
             {state.participants.filter((person) => person.leftAt === null).map((person) => (
-              <li key={person.id} data-testid="responder-row">
+              <li key={person.id} data-testid="responder-row" data-participant-id={person.id}>
                 <span className="responder-avatar">{person.name.slice(0, 1).toUpperCase()}</span>
                 <span className="responder-description"><strong>{person.name}</strong><small>{person.role}</small></span>
                 <span className={`responder-connection ${person.connected ? 'connected' : 'disconnected'}`} data-testid="responder-connection">
@@ -332,8 +348,25 @@ export function IncidentRoomPage() {
           </button>
         </div>
         {positionMessage && <p className="incident-muted" data-testid="position-message">{positionMessage}</p>}
-        <IncidentMap state={state} now={now} socketConnected={socketConnected} onSetPosition={(position) => void reportPosition(position)} />
+        <IncidentMap
+          state={state}
+          now={now}
+          socketConnected={socketConnected}
+          onSetPosition={(position) => void reportPosition(position)}
+          onUpsertMarker={(marker) => void upsertMarker(marker)}
+        />
         <IncidentDronePanel state={state} token={token} now={now} socketConnected={socketConnected} />
+        {participantId && (
+          <IncidentComms
+            key={incidentId}
+            incidentId={incidentId}
+            token={token}
+            participantId={participantId}
+            state={state}
+            socketConnected={socketConnected}
+            onState={setState}
+          />
+        )}
         <div className="incident-actions">
           {owner && state.status === 'live'
             ? <button className="btn btn-danger" data-testid="end-incident" disabled={busy} onClick={() => void finish('end')}>End incident</button>

@@ -7,6 +7,7 @@ import type { RetainedStore } from './retained.js';
 import type { FaultController } from '../control/faults.js';
 import type { IncidentState } from '@cockpit/protocol';
 import { IncidentStore } from '../incidents/store.js';
+import { publishIncidentState } from '../incidents/broadcast.js';
 
 export interface SocketDeps {
   operatorKey: string;
@@ -101,8 +102,7 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
     const state = await deps.incidents.setConnection(identity, true);
     if (!state) return socket.disconnect(true);
     socket.join(`incident:${identity.incidentId}`);
-    socket.emit('incident:state', state);
-    incidentIo.to(`incident:${identity.incidentId}`).emit('incident:state', state);
+    await publishIncidentState(incidentIo, deps.incidents, state);
     socket.on('disconnect', async () => {
       const anotherSocketIsConnected = [...incidentIo.sockets.values()].some((other) => {
         const otherIdentity = other.data.identity as typeof identity | undefined;
@@ -115,7 +115,7 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
       });
       if (anotherSocketIsConnected) return;
       const nextState = await deps.incidents.setConnection(identity, false);
-      if (nextState) incidentIo.to(`incident:${identity.incidentId}`).emit('incident:state', nextState);
+      if (nextState) await publishIncidentState(incidentIo, deps.incidents, nextState);
     });
   });
 
@@ -137,7 +137,11 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
     io,
     incidentIo,
     publish,
-    publishIncident: (state) => incidentIo.to(`incident:${state.id}`).emit('incident:state', state),
+    publishIncident: (state) => {
+      void publishIncidentState(incidentIo, deps.incidents, state).catch((error: unknown) => {
+        console.error(`[backend] incident state publish failed: ${(error as Error).message}`);
+      });
+    },
     kickClients: () => {
       io.of('/').disconnectSockets(true);
       incidentIo.disconnectSockets(true);

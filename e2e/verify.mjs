@@ -107,18 +107,28 @@ try {
   await responderContext.grantPermissions(['geolocation']);
   await responderContext.setGeolocation({ latitude: 37.7749, longitude: -122.4194 });
   const responder = await responderContext.newPage();
+  let adaToken = '';
   await step('responder joins once and appears in live roster', async () => {
+    let releaseJoin;
+    const requestPaused = new Promise((resolve) => { releaseJoin = resolve; });
     await responder.route('**/api/incidents/join', async (route) => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await requestPaused;
       await route.continue();
     });
     await responder.goto(inviteUrl);
     await responder.getByTestId('join-name').fill('Ada');
     await responder.getByTestId('join-role').selectOption('firefighter');
     const submit = responder.getByTestId('join-incident');
+    const joinResponse = responder.waitForResponse((response) =>
+      response.url() === `${apiUrl}/api/incidents/join` && response.request().method() === 'POST',
+    );
     await submit.click();
-    if (!(await submit.isDisabled())) throw new Error('join button remained enabled while the join request was pending');
+    const disabledWhilePending = await submit.isDisabled();
+    releaseJoin();
+    if (!disabledWhilePending) throw new Error('join button remained enabled while the join request was pending');
+    adaToken = (await (await joinResponse).json()).participantToken;
     await expectVisible(responder.getByTestId('incident-room'), 'responder did not enter the incident');
+    await responder.unroute('**/api/incidents/join');
     const adaRow = owner.getByTestId('responder-row').filter({ hasText: 'Ada' });
     await adaRow.getByTestId('responder-connection').filter({ hasText: /^connected$/ }).waitFor({ state: 'visible', timeout: 5000 });
     await screenshot(responder, 'responder-joined');
@@ -137,6 +147,22 @@ try {
       throw new Error('repeated join created more than one roster participant');
     }
     return 'same clientId yielded one roster entry';
+  });
+
+  const thirdContext = await browser.newContext({ viewport: { width: 380, height: 844 } });
+  const third = await thirdContext.newPage();
+  let thirdToken = '';
+  await step('third responder joins in an independent browser context', async () => {
+    await third.goto(inviteUrl);
+    await third.getByTestId('join-name').fill('Cara');
+    await third.getByTestId('join-role').selectOption('police');
+    const joinResponse = third.waitForResponse((response) =>
+      response.url() === `${apiUrl}/api/incidents/join` && response.request().method() === 'POST',
+    );
+    await third.getByTestId('join-incident').click();
+    thirdToken = (await (await joinResponse).json()).participantToken;
+    await expectVisible(third.getByTestId('incident-room'), 'third responder did not join the incident');
+    return 'Cara joined in a third isolated browser context';
   });
 
   let droneId = '';
@@ -204,6 +230,115 @@ try {
     );
     await screenshot(responder, 'location-sharing');
     return 'geolocation appeared for both users; tapping the map submitted a manual position';
+  });
+
+  let boundaryId = '';
+  await step('no-go boundary is shared and edits create a new version', async () => {
+    await owner.getByTestId('map-mode').selectOption('boundary');
+    await owner.getByTestId('marker-name').fill('North exclusion');
+    const map = owner.getByTestId('incident-map');
+    await map.click({ position: { x: 120, y: 80 } });
+    await map.click({ position: { x: 260, y: 80 } });
+    await map.click({ position: { x: 190, y: 180 } });
+    if (!(await owner.getByTestId('boundary-point-count').innerText()).startsWith('3')) {
+      throw new Error('boundary draft did not collect three vertices');
+    }
+    await owner.getByTestId('save-boundary').click();
+    const ownerBoundary = owner.locator('[data-testid^="map-marker-"]');
+    await expectVisible(ownerBoundary, 'saved boundary was not rendered for the owner');
+    boundaryId = (await ownerBoundary.getAttribute('data-testid')).slice('map-marker-'.length);
+    if (await ownerBoundary.getAttribute('data-version') !== '1') throw new Error('new boundary did not start at version 1');
+    const responderBoundary = responder.getByTestId(`map-marker-${boundaryId}`);
+    await expectVisible(responderBoundary, 'saved boundary was not shared with the responder');
+    await owner.getByTestId('marker-target').selectOption(boundaryId);
+    await owner.getByTestId('marker-name').fill('North exclusion revised');
+    await map.click({ position: { x: 130, y: 90 } });
+    await map.click({ position: { x: 250, y: 90 } });
+    await map.click({ position: { x: 190, y: 170 } });
+    await owner.getByTestId('save-boundary').click();
+    await owner.waitForFunction(
+      (id) => document.querySelector(`[data-testid="map-marker-${id}"]`)?.getAttribute('data-version') === '2',
+      boundaryId,
+      { timeout: 5000 },
+    );
+    await responder.waitForFunction(
+      (id) => document.querySelector(`[data-testid="map-marker-${id}"]`)?.getAttribute('data-version') === '2',
+      boundaryId,
+      { timeout: 5000 },
+    );
+    await owner.getByTestId('map-mode').selectOption('position');
+    return 'boundary version 1 was shared and the edit advanced to version 2 for both users';
+  });
+
+  await step('private and all-recipient messages remain correctly scoped', async () => {
+    const adaRow = owner.getByTestId('responder-row').filter({ hasText: 'Ada' });
+    const adaId = await adaRow.getAttribute('data-participant-id');
+    if (!adaId) throw new Error('Ada roster entry has no participant id');
+    await owner.getByTestId('comms-audience-mode').selectOption('selected');
+    await owner.getByTestId(`comms-recipient-${adaId}`).check();
+    await owner.getByTestId('incident-message-text').fill('Private note for Ada');
+    await owner.getByTestId('send-message').click();
+    await expectVisible(owner.getByTestId('incident-messages').getByText('Private note for Ada'), 'sender did not see private message');
+    await expectVisible(responder.getByTestId('incident-messages').getByText('Private note for Ada'), 'selected recipient did not see private message');
+    const caraStateResponse = await third.request.get(`${apiUrl}/api/incidents/${incidentId}`, {
+      headers: { authorization: `Bearer ${thirdToken}` },
+    });
+    if (!caraStateResponse.ok()) throw new Error(`Cara incident read returned ${caraStateResponse.status()}`);
+    const caraState = await caraStateResponse.json();
+    if (caraState.state.messages.some((message) => message.text === 'Private note for Ada')) {
+      throw new Error('unselected participant received a private message');
+    }
+    await owner.getByTestId('comms-audience-mode').selectOption('all');
+    await owner.getByTestId('incident-message-text').fill('All team update');
+    await owner.getByTestId('send-message').click();
+    await expectVisible(third.getByTestId('incident-messages').getByText('All team update'), 'all-recipient message did not reach third participant');
+    const updatedCara = await (await third.request.get(`${apiUrl}/api/incidents/${incidentId}`, {
+      headers: { authorization: `Bearer ${thirdToken}` },
+    })).json();
+    if (updatedCara.state.messages.some((message) => message.text === 'Private note for Ada')) {
+      throw new Error('private message became visible after a later public update');
+    }
+    if (!updatedCara.state.messages.some((message) => message.text === 'All team update')) {
+      throw new Error('public message was missing from third participant state');
+    }
+    return 'private message visible to sender/selected recipient only; all-recipient message reached Cara';
+  });
+
+  let orderId = '';
+  await step('urgent order shows delivery and acknowledgement', async () => {
+    await owner.getByTestId('incident-order-text').fill('Report to staging');
+    await owner.getByTestId('send-order').click();
+    const orderRow = owner.locator('li[data-testid^="order-"]').filter({ hasText: 'Report to staging' });
+    await expectVisible(orderRow, 'urgent order was not rendered for its sender');
+    orderId = await orderRow.getAttribute('data-order-id');
+    if (!orderId) throw new Error('urgent order has no id');
+    await expectVisible(responder.getByTestId(`ack-order-${orderId}`), 'recipient did not receive an acknowledgement action');
+    await responder.getByTestId(`ack-order-${orderId}`).click();
+    await owner.getByTestId(`order-delivery-${orderId}`).filter({ hasText: 'acknowledged 1' }).waitFor({ state: 'visible', timeout: 5000 });
+    return 'order delivery was recorded and Ada acknowledgement reached the sender';
+  });
+
+  await step('offline message resends once with its original client id', async () => {
+    await responderContext.setOffline(true);
+    await responder.getByTestId('incident-message-text').fill('Queued while offline');
+    await responder.getByTestId('send-message').click();
+    await expectVisible(responder.getByTestId('offline-outbox'), 'offline message was not saved to the local outbox');
+    await responderContext.setOffline(false);
+    await responder.getByTestId('offline-outbox').waitFor({ state: 'hidden', timeout: 15000 });
+    const queuedMessage = responder.locator('li[data-testid^="message-"]').filter({ hasText: 'Queued while offline' });
+    await expectVisible(queuedMessage, 'queued message did not resend after reconnection');
+    const queuedClientId = await queuedMessage.getAttribute('data-client-id');
+    if (!queuedClientId) throw new Error('resent message did not retain its clientId');
+    const duplicate = await responder.request.post(`${apiUrl}/api/incidents/${incidentId}/messages`, {
+      headers: { authorization: `Bearer ${adaToken}` },
+      data: { clientId: queuedClientId, text: 'Queued while offline', audience: { type: 'all' } },
+    });
+    if (!duplicate.ok()) throw new Error(`repeat message request returned ${duplicate.status()}`);
+    const result = await duplicate.json();
+    if (result.state.messages.filter((message) => message.clientId === queuedClientId).length !== 1) {
+      throw new Error('resending with the same clientId created a duplicate message');
+    }
+    return 'outbox resent after socket recovery; same-clientId retry retained exactly one message';
   });
 
   await step('socket-refuse reconnects incident participants', async () => {
@@ -306,6 +441,7 @@ try {
   });
 
   await responderContext.close();
+  await thirdContext.close();
   await invalidContext.close();
   await ownerContext.close();
 } catch (error) {
