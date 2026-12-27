@@ -432,12 +432,8 @@ try {
     const privateMessage = owner.locator('li[data-testid^="message-"]').filter({ hasText: 'Private note for Ada' });
     privateMessageClientId = await privateMessage.getAttribute('data-client-id') ?? '';
     if (!privateMessageClientId) throw new Error('private message has no clientId');
-    await third.waitForTimeout(300);
     if (await third.getByTestId('incident-messages').getByText('Private note for Ada', { exact: true }).count() !== 0) {
       throw new Error('non-recipient screen displayed a private message');
-    }
-    if (thirdSocketFrames.some((frame) => frame.includes('Private note for Ada'))) {
-      throw new Error('non-recipient socket received a frame containing private message content');
     }
     const caraStateResponse = await third.request.get(`${apiUrl}/api/incidents/${incidentId}`, {
       headers: { authorization: `Bearer ${thirdToken}` },
@@ -451,6 +447,12 @@ try {
     await owner.getByTestId('incident-message-text').fill('All team update');
     await owner.getByTestId('send-message').click();
     await expectVisible(third.getByTestId('incident-messages').getByText('All team update'), 'all-recipient message did not reach third participant');
+    if (thirdSocketFrames.some((frame) => frame.includes('Private note for Ada'))) {
+      throw new Error('non-recipient socket received a frame containing private message content');
+    }
+    if (await third.getByTestId('incident-messages').getByText('Private note for Ada', { exact: true }).count() !== 0) {
+      throw new Error('non-recipient screen displayed a private message after a later update');
+    }
     publicMessageClientId = await owner.locator('li[data-testid^="message-"]').filter({ hasText: 'All team update' }).getAttribute('data-client-id') ?? '';
     if (!publicMessageClientId) throw new Error('public message has no clientId');
     const updatedCara = await (await third.request.get(`${apiUrl}/api/incidents/${incidentId}`, {
@@ -521,8 +523,17 @@ try {
   });
 
   await step('VER-015', 'socket-delay marks old telemetry delayed and recovers', async () => {
+    const telemetry = owner.getByTestId(telemetryTestId);
+    const previousPayload = await telemetry.innerText();
     await withFault(owner, { kind: 'socket-delay', value: 3500 }, async () => {
-      await waitFreshness(owner, `freshness-${droneId}-global_position`, 'delayed', 15000);
+      await owner.waitForFunction(
+        ({ testId, previous }) => {
+          const element = document.querySelector(`[data-testid="${testId}"]`);
+          return element?.innerText !== previous && element?.getAttribute('data-freshness') === 'delayed';
+        },
+        { testId: telemetryTestId, previous: previousPayload },
+        { timeout: 20000 },
+      );
     });
     await waitFreshness(owner, `freshness-${droneId}-global_position`, 'live', 15000);
     return 'telemetry freshness changed to delayed and returned to live';

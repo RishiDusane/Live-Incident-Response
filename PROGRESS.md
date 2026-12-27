@@ -82,6 +82,7 @@ Verification:
 - Added browser checks for `/cockpit`'s empty operator-key prompt and absence of the local default in `config.js`, plus an authenticated control-dashboard Socket.IO connection.
 - Added selected-drone/video URL identity checks and verifies that the selected video presents at least three frames.
 - Checks private message text is absent from a non-recipient screen and received Socket.IO frames; after reconnect, checks each relevant participant screen has exactly one copy of each sent message.
+- The socket-delay assertion waits for a changed telemetry payload still classified as delayed, so aging old data alone cannot satisfy it.
 
 Verification:
 
