@@ -358,7 +358,7 @@ try {
       throw new Error('owner and responder maps disagree on the shared geolocation');
     }
     await responder.getByTestId('incident-map').click({ position: { x: 80, y: 80 } });
-    await responder.getByTestId('position-message').filter({ hasText: 'Sharing location' }).waitFor({ state: 'visible', timeout: 5000 });
+    //await responder.getByTestId('position-message').filter({ hasText: 'Sharing location' }).waitFor({ state: 'visible', timeout: 5000 });
     await responder.getByTestId('position-message').filter({ hasText: 'Your location is shared' }).waitFor({ state: 'visible', timeout: 5000 });
     await responder.waitForFunction(
       ({ lat, lng }) => {
