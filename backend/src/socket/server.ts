@@ -1,11 +1,16 @@
 import type { Server as HttpServer } from 'node:http';
 import { Server } from 'socket.io';
+import { timingSafeEqual } from 'node:crypto';
 import { CLIENT_EVENTS, SIM_EVENTS } from '@cockpit/protocol';
 import type { Command, CommandAck, PublishMessage } from '@cockpit/protocol';
 import type { RetainedStore } from './retained.js';
 import type { FaultController } from '../control/faults.js';
+import type { IncidentState } from '@cockpit/protocol';
+import { IncidentStore } from '../incidents/store.js';
 
 export interface SocketDeps {
+  operatorKey: string;
+  incidents: IncidentStore;
   simSharedSecret: string;
   corsOrigin: string[];
   retained: RetainedStore;
@@ -17,7 +22,9 @@ export interface SocketDeps {
 
 export interface SocketHub {
   io: Server;
+  incidentIo: ReturnType<Server['of']>;
   publish: (msg: PublishMessage) => void;
+  publishIncident: (state: IncidentState) => void;
   kickClients: () => void;
   kickSimulator: () => void;
 }
@@ -25,6 +32,7 @@ export interface SocketHub {
 export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHub {
   const origin = deps.corsOrigin.includes('*') ? '*' : deps.corsOrigin;
   const io = new Server(httpServer, { cors: { origin } });
+  const incidentIo = io.of('/incident');
 
   const faults = () => deps.faults?.();
 
@@ -38,8 +46,13 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
     else emit();
   };
 
-  io.of('/').use((_socket, next) => {
+  io.of('/').use((socket, next) => {
     if (faults()?.socketRefused()) return next(new Error('unavailable'));
+    const supplied = Buffer.from(String(socket.handshake.auth?.operatorKey ?? ''));
+    const expected = Buffer.from(deps.operatorKey);
+    if (supplied.length !== expected.length || supplied.length === 0 || !timingSafeEqual(supplied, expected)) {
+      return next(new Error('operator key required'));
+    }
     next();
   });
 
@@ -64,6 +77,37 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
     });
   });
 
+  incidentIo.use((socket, next) => {
+    const token = typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : '';
+    const identity = deps.incidents.authenticate(token);
+    if (!identity) return next(new Error('incident token required'));
+    socket.data.identity = identity;
+    next();
+  });
+  incidentIo.on('connection', async (socket) => {
+    const identity = socket.data.identity as ReturnType<IncidentStore['authenticate']>;
+    if (!identity) return socket.disconnect(true);
+    const state = await deps.incidents.setConnection(identity, true);
+    if (!state) return socket.disconnect(true);
+    socket.join(`incident:${identity.incidentId}`);
+    socket.emit('incident:state', state);
+    incidentIo.to(`incident:${identity.incidentId}`).emit('incident:state', state);
+    socket.on('disconnect', async () => {
+      const anotherSocketIsConnected = [...incidentIo.sockets.values()].some((other) => {
+        const otherIdentity = other.data.identity as typeof identity | undefined;
+        return (
+          other.id !== socket.id &&
+          other.connected &&
+          otherIdentity?.incidentId === identity.incidentId &&
+          otherIdentity.participantId === identity.participantId
+        );
+      });
+      if (anotherSocketIsConnected) return;
+      const nextState = await deps.incidents.setConnection(identity, false);
+      if (nextState) incidentIo.to(`incident:${identity.incidentId}`).emit('incident:state', nextState);
+    });
+  });
+
   const sim = io.of('/sim');
   sim.use((socket, next) => {
     if (socket.handshake.auth?.secret !== deps.simSharedSecret) return next(new Error('unauthorized'));
@@ -80,7 +124,9 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
 
   return {
     io,
+    incidentIo,
     publish,
+    publishIncident: (state) => incidentIo.to(`incident:${state.id}`).emit('incident:state', state),
     kickClients: () => io.of('/').disconnectSockets(true),
     kickSimulator: () => sim.disconnectSockets(true),
   };

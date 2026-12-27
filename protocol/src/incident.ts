@@ -247,6 +247,18 @@ export function applyIncidentEvent(state: IncidentState | null, event: IncidentE
     const lat = num(location.latitude) ?? 0;
     const lng = num(location.longitude) ?? 0;
     const area: AreaVersion = { latitude: lat, longitude: lng, radiusM: 200, version: 1, updatedAt: event.ts };
+    const ownerId = String(p.ownerId ?? '');
+    const owner = ownerId
+      ? [{
+          id: ownerId,
+          name: String(p.ownerName ?? 'Incident owner'),
+          role: String(p.ownerRole ?? 'commander'),
+          joinedAt: event.ts,
+          leftAt: null,
+          connected: false,
+          lastSeen: event.ts,
+        }]
+      : [];
     return {
       id: event.incidentId,
       title: String(p.title ?? 'Incident'),
@@ -256,7 +268,7 @@ export function applyIncidentEvent(state: IncidentState | null, event: IncidentE
       location: { latitude: lat, longitude: lng, label: String(location.label ?? '') },
       area,
       areaHistory: [area],
-      participants: [],
+      participants: owner,
       positions: {},
       markers: [],
       messages: [],

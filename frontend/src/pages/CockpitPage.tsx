@@ -19,11 +19,11 @@ export function CockpitPage() {
   const setDevices = useTelemetryStore((s) => s.setDevices);
 
   useEffect(() => {
-    socketClient.connect(config.apiUrl, config.orgId);
+    socketClient.connect(config.apiUrl, config.orgId, config.operatorKey);
     const unsubscribe = socketClient.subscribe(DEVICES_TOPIC, (payload) => {
       if (Array.isArray(payload)) setDevices(payload as DeviceInfo[]);
     });
-    apiFetch<{ devices: DeviceInfo[] }>('/api/devices')
+    apiFetch<{ devices: DeviceInfo[] }>('/api/devices', { headers: { 'x-operator-key': config.operatorKey } })
       .then((res) => {
         if (useTelemetryStore.getState().devices.length === 0) setDevices(res.devices);
       })

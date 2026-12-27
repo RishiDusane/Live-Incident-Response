@@ -20,14 +20,19 @@ services:
     environment:
       PORT: "4000"
       SIM_SHARED_SECRET: ${SIM_SHARED_SECRET:-sim-secret}
+      OPERATOR_KEY: ${OPERATOR_KEY:-local-operator-key}
+      INCIDENT_DATA_DIR: /data
       SIM_URL: http://simulator:4100
       CORS_ORIGIN: ${CORS_ORIGIN:-*}
       ORG_ID: ${ORG_ID:-flytbase}
       VIDEO_API_URL: http://video:9997
       VIDEO_RTSP_INTERNAL: rtsp://localhost:8554
-      VIDEO_WHEP_PUBLIC_URL: ${WHEP_URL:-http://localhost:8889}
+      VIDEO_WHEP_PUBLIC_URL: ${API_URL:-http://localhost:4000}/api/operator/video
+      VIDEO_WHEP_INTERNAL_URL: http://video:8889
       VIDEO_AUTOSTART: ${VIDEO_AUTOSTART:-true}
       VIDEO_SAMPLE_FILES: ${VIDEO_SAMPLE_FILES:-/samples/sample-1.mp4,/samples/sample-2.mp4,/samples/sample-3.mp4,/samples/sample-4.mp4}
+    volumes:
+      - incident_data:/data
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:4000/api/health"]
       interval: 5s
@@ -60,7 +65,7 @@ services:
     build: ./video
     ports:
       - "8554:8554"        # RTSP (VLC / ffplay)
-      - "8889:8889"        # WebRTC / WHEP (browser)
+      - "127.0.0.1:8889:8889" # WebRTC / WHEP (loopback only; browser uses the authenticated backend proxy)
       - "8189:8189/udp"    # WebRTC media
       - "8189:8189/tcp"    # WebRTC media fallback
       - "127.0.0.1:9997:9997"  # MediaMTX API, loopback only, for a backend run with npm outside Docker
@@ -79,7 +84,12 @@ services:
       API_URL: ${API_URL:-http://localhost:4000}
       WHEP_URL: ${WHEP_URL:-http://localhost:8889}
       ORG_ID: ${ORG_ID:-flytbase}
+      OPERATOR_KEY: ${OPERATOR_KEY:-local-operator-key}
+      VITE_OPERATOR_KEY: ${OPERATOR_KEY:-local-operator-key}
       MAP_TILES: ${MAP_TILES:-google}
       MAP_TERRAIN: ${MAP_TERRAIN:-world}
       CESIUM_ION_TOKEN: ${CESIUM_ION_TOKEN:-}
     restart: unless-stopped
+
+volumes:
+  incident_data:

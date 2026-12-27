@@ -17,11 +17,17 @@ automatically. The defaults work.
 | `CESIUM_ION_TOKEN` | empty | Optional Cesium ion token for World Terrain. Empty uses the token bundled with CesiumJS. |
 | `VIDEO_AUTOSTART` | `true` | Start one video stream per drone at boot. |
 | `API_URL`, `WHEP_URL` | `http://localhost:4000`, `http://localhost:8889` | What the browser calls. Change only if ports change. |
+| `OPERATOR_KEY` | `local-operator-key` | Local key required by incident creation and the legacy cockpit. Set a private value outside local development. |
+
+Incident events are appended to `/data/events.jsonl` in the backend container.
+Compose mounts that directory as the named `incident_data` volume; recreating
+containers preserves it. This is a local JSONL file, not a database service.
 
 ## Control API
 
-Everything the control panel does is a plain HTTP call under
-`http://localhost:4000/api`. No auth. Scripts can use the same calls.
+Control-panel simulator operations remain available without authentication.
+Incident creation and the legacy cockpit have separate local operator-key
+checks; participant incident routes use a bearer token.
 
 | Method | Path | Body | Purpose |
 |---|---|---|---|
@@ -37,6 +43,12 @@ Everything the control panel does is a plain HTTP call under
 | POST | `/control/fault` | `{ kind, deviceId?, seconds?, value? }` | Inject a fault (see Fault injection) |
 | DELETE | `/control/fault` | | Clear every fault |
 | DELETE | `/control/fault/:kind?deviceId=` | | Clear one fault |
+| POST | `/incidents` | `{ clientId, title?, location? }` plus `x-operator-key` | Create an incident and return its owner token and join link |
+| POST | `/incidents/join` | `{ clientId, joinToken, name, role }` | Join a live incident and receive its participant token |
+| GET | `/incidents/:incidentId` | `Authorization: Bearer <token>` | Read one authorized incident and roster |
+| POST | `/incidents/:incidentId/leave` | `{ clientId }` plus bearer token | Leave as an active participant |
+| POST | `/incidents/:incidentId/end` | `{ clientId }` plus owner bearer token | End the incident |
+| POST | `/operator/video/:deviceId/whep` | SDP offer plus `x-operator-key` | Authenticated legacy cockpit WHEP negotiation |
 
 Examples:
 
@@ -85,12 +97,19 @@ curl -X DELETE localhost:4000/api/control/fault
 
 The cockpit talks to the backend the same way the real FlytBase Cockpit does:
 
-- Connect socket.io to `http://localhost:4000` with `auth: { "org-id": "flytbase" }`.
+- Connect the legacy root Socket.IO namespace to `http://localhost:4000` with
+  `auth: { "org-id": "flytbase", operatorKey }`.
+- The `/incident` namespace requires
+  `auth: { token }` and emits only the authorized incident's state.
 - Emit `Subscribe { topic }` and `Unsubscribe { topic }`. The server emits each
   payload on an event named exactly the topic string, and replays the last
   retained value right after you subscribe.
 - Topic `devices` gives `DeviceInfo[]` and is re-sent when drones are added or removed.
 - Device topics are `flytbase/{deviceId}/telemetry/{attribute}`.
+
+The MediaMTX WHEP port is loopback-only in Compose. The legacy cockpit negotiates
+video through the backend with the operator key; the direct MediaMTX API port is
+also loopback-only.
 
 | Attribute | Rate | Payload (types in `protocol/src/index.ts`) |
 |---|---|---|

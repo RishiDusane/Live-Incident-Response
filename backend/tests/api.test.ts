@@ -33,7 +33,10 @@ function connect(auth: Record<string, unknown>, ns = '/'): Promise<Socket> {
   return new Promise((resolve, reject) => {
     const s = ioc(`${baseUrl}${ns}`, { auth, transports: ['websocket'], reconnection: false });
     s.on('connect', () => resolve(s));
-    s.on('connect_error', (e) => reject(e));
+    s.on('connect_error', (e) => {
+      s.close();
+      reject(e);
+    });
   });
 }
 
@@ -52,6 +55,17 @@ describe('http', () => {
     expect((await request(app.app).post('/api/control/command').send({ deviceId: 'drone-1', type: 'fly' })).status).toBe(400);
     expect((await request(app.app).post('/api/control/command').send({ deviceId: 'drone-1', type: 'takeoff' })).status).toBe(502);
   });
+
+  it('requires the operator key before proxying the cockpit video stream', async () => {
+    const denied = await request(app.app).post('/api/operator/video/drone-1/whep').set('content-type', 'application/sdp').send('v=0');
+    expect(denied.status).toBe(401);
+    const missingStream = await request(app.app)
+      .post('/api/operator/video/drone-1/whep')
+      .set('x-operator-key', 'local-operator-key')
+      .set('content-type', 'application/sdp')
+      .send('v=0');
+    expect(missingStream.status).toBe(404);
+  });
 });
 
 describe('socket', () => {
@@ -59,9 +73,10 @@ describe('socket', () => {
     await expect(connect({ secret: 'wrong' }, '/sim')).rejects.toThrow('unauthorized');
   });
 
-  it('accepts clients without auth, fans out publishes and replays retained values', async () => {
+  it('requires an operator key, then fans out publishes and replays retained values', async () => {
     const sim = await connect({ secret: SIM_SECRET }, '/sim');
-    const client = await connect({ 'org-id': 'flytbase' });
+    await expect(connect({ 'org-id': 'flytbase' })).rejects.toThrow('operator key required');
+    const client = await connect({ 'org-id': 'flytbase', operatorKey: 'local-operator-key' });
     const t = topic('flytbase', 'drone-1', 'battery');
 
     const first = new Promise<unknown>((r) => client.once(t, r));
@@ -72,7 +87,7 @@ describe('socket', () => {
     sim.emit('publish', { topic: DEVICES_TOPIC, payload: [{ id: 'drone-1', type: 'drone', name: 'Drone 1' }] });
     await new Promise((r) => setTimeout(r, 50));
 
-    const late = await connect({});
+    const late = await connect({ operatorKey: 'local-operator-key' });
     const replayedBattery = new Promise<unknown>((r) => late.once(t, r));
     const replayedDevices = new Promise<unknown>((r) => late.once(DEVICES_TOPIC, r));
     late.emit('Subscribe', { topic: t });

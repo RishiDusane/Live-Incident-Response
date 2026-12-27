@@ -1,16 +1,17 @@
-# FlytBase Cockpit
+# Live Incident Response
 
-A small drone cockpit that runs on your laptop with one command. It has a live
-map with docks and drones, a telemetry panel, a video feed, and a simulator that
-produces all of the data. You build your feature on top of it.
+A local incident room for responders, built on a drone cockpit and simulator.
+Create an incident, share its join link, and use the operator cockpit to inspect
+the simulated aircraft and video.
 
-Everything runs in Docker. You do not need Node, npm or any account or API key.
+Everything runs locally in Docker. No external account or service is required.
 
 Two pages:
 
 | URL | Page | Use it for |
 |---|---|---|
-| http://localhost:4010 | **Cockpit** | The app you extend. Map, telemetry, video. |
+| http://localhost:4010 | **Incident response** | Create an incident or join with its private link; see its roster. |
+| http://localhost:4010/cockpit | **Operator cockpit** | Map, drone telemetry and video; uses `OPERATOR_KEY`. |
 | http://localhost:4000/dashboard | **Control panel** | Add drones, take off, land, video on/off. Faults are tucked away at the bottom. |
 
 This page gets you running and through your first change. The control API,
@@ -47,28 +48,34 @@ docker compose watch
 ```
 
 The first run builds the images and takes a few minutes. When the log says
-`Watch enabled`, open http://localhost:4010. Leave that terminal running: it
-also syncs your code edits into the containers (section 5). Stop with `Ctrl+C`.
+`Watch enabled`, open http://localhost:4010, create an incident, then share the
+displayed join link. The local operator key defaults to `local-operator-key`;
+set `OPERATOR_KEY` in `.env` to change it. Leave the terminal running: it also
+syncs code edits into containers (section 5). Stop with `Ctrl+C`.
 
 Have Node 20 and prefer running without Docker? See [Running without Docker](#running-without-docker).
 
 ## 3. Check it works
 
-You should see all three of these within about 30 seconds:
+Create an incident at http://localhost:4010. Open its join link in another
+browser context and join with a name and role. The owner roster should show the
+responder as connected. The record is written to the Docker `incident_data`
+volume.
 
-1. The badge in the top bar says **socket connected**.
-2. Four drones (**Drone 1** to **Drone 4**), each with its dock, are in the device list and on the map. Select one; battery,
-   altitude and speed in the telemetry panel have numbers, not dashes.
-3. The video tile plays a looping aerial clip and its label says **live**. Each
-   drone plays a different clip, so switching drones changes the footage.
+Open http://localhost:4010/cockpit and provide the operator key to see the
+baseline cockpit: four drones and docks, telemetry, live map and sample video.
 
-Now open the control panel at http://localhost:4000/dashboard in a second tab and press
+Open the control panel at http://localhost:4000/dashboard and press
 **Take off** on Drone 1. In the cockpit the status pill goes
 `taking_off` → `in_flight`, the drone climbs to 30 m and flies at 10 m/s in a
 straight line, drawing a track on the map. Press **Land** to bring it down
 where it is.
 
 If any step fails, see [Troubleshooting](#7-troubleshooting).
+
+Run the browser verification against the running stack with `npm run verify`.
+It uses installed Chrome and writes `test-results/verify/report.json` and
+screenshots. It requires Node 20 and the npm dependencies from `npm ci`.
 
 ## 4. Your first change
 
@@ -177,7 +184,7 @@ Each folder has its own README with more detail.
 | Badge says `socket disconnected` | Backend not up yet. `curl localhost:4000/api/health`. |
 | Port 4010 or 4000 already in use | Change `ports:` in `docker-compose.yml` and `API_URL` in `.env`. |
 | Changes not showing up | Use `docker compose watch`, not `up`. Or rebuild that service: `docker compose up --build -d frontend`. |
-| Everything is weird | `docker compose down && docker compose up --build`. Nothing persists between restarts. |
+| Everything is weird | `docker compose down && docker compose up --build`. Incident event records remain in the named volume; remove it with `docker compose down -v` only when you intend to delete those records. |
 
 ## Running without Docker
 

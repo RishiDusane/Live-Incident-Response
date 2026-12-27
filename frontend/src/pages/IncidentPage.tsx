@@ -1,0 +1,256 @@
+import { useEffect, useMemo, useState } from 'react';
+import type { FormEvent } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { io } from 'socket.io-client';
+import type { IncidentState, RoleName } from '@cockpit/protocol';
+import { ROLES } from '@cockpit/protocol';
+import { config } from '../config';
+
+const TOKEN_PREFIX = 'lir-token:';
+const JOIN_PREFIX = 'lir-join:';
+
+function clientId(): string {
+  return crypto.randomUUID();
+}
+
+function saveToken(incidentId: string, token: string): void {
+  localStorage.setItem(`${TOKEN_PREFIX}${incidentId}`, token);
+}
+
+interface ApiError {
+  error?: string;
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const response = await fetch(`${config.apiUrl}${path}`, {
+    ...options,
+    headers: { 'content-type': 'application/json', ...(options.headers ?? {}) },
+  });
+  const body = (await response.json()) as T & ApiError;
+  if (!response.ok) throw new Error(body.error ?? `Request failed (${response.status})`);
+  return body;
+}
+
+export function IncidentHomePage() {
+  const navigate = useNavigate();
+  const [title, setTitle] = useState('');
+  const [operatorKey, setOperatorKey] = useState(config.operatorKey);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function createIncident(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const result = await request<{ incidentId: string; joinUrl: string; ownerToken: string }>('/api/incidents', {
+        method: 'POST',
+        headers: { 'x-operator-key': operatorKey },
+        body: JSON.stringify({ clientId: clientId(), title, location: { latitude: 0, longitude: 0, label: '' } }),
+      });
+      saveToken(result.incidentId, result.ownerToken);
+      localStorage.setItem(`${JOIN_PREFIX}${result.incidentId}`, result.joinUrl);
+      navigate(`/incident/${result.incidentId}`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Incident could not be created');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="incident-shell">
+      <section className="incident-card" aria-labelledby="home-title">
+        <p className="incident-kicker">LIVE INCIDENT RESPONSE</p>
+        <h1 id="home-title">Start an emergency response</h1>
+        <p className="incident-muted">Create an incident and share its private join link with responders.</p>
+        <form className="incident-form" onSubmit={createIncident}>
+          <label>
+            Incident name
+            <input data-testid="incident-title" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={120} placeholder="e.g. North Ridge search" />
+          </label>
+          <label>
+            Local operator key
+            <input data-testid="operator-key" value={operatorKey} onChange={(event) => setOperatorKey(event.target.value)} autoComplete="off" required />
+          </label>
+          <button className="btn btn-primary" data-testid="create-incident" disabled={busy} type="submit">
+            {busy ? 'Creating…' : 'Create incident'}
+          </button>
+        </form>
+        {error && <p className="incident-error" role="alert" data-testid="incident-error">{error}</p>}
+        <p className="incident-muted incident-footnote">Already have an invitation? Open its join link.</p>
+        <Link data-testid="operator-cockpit-link" to="/cockpit">Open operator cockpit</Link>
+      </section>
+    </main>
+  );
+}
+
+export function JoinIncidentPage() {
+  const navigate = useNavigate();
+  const { joinToken = '' } = useParams();
+  const [name, setName] = useState('');
+  const [role, setRole] = useState<RoleName>('firefighter');
+  const [joining, setJoining] = useState(false);
+  const [error, setError] = useState('');
+
+  async function joinIncident(event: FormEvent) {
+    event.preventDefault();
+    setJoining(true);
+    setError('');
+    try {
+      const result = await request<{ state: IncidentState; participantToken: string }>('/api/incidents/join', {
+        method: 'POST',
+        body: JSON.stringify({ joinToken, clientId: clientId(), name, role }),
+      });
+      saveToken(result.state.id, result.participantToken);
+      navigate(`/incident/${result.state.id}`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Join link could not be used');
+    } finally {
+      setJoining(false);
+    }
+  }
+
+  return (
+    <main className="incident-shell">
+      <section className="incident-card" aria-labelledby="join-title">
+        <p className="incident-kicker">RESPONDER JOIN</p>
+        <h1 id="join-title">Join this incident</h1>
+        <p className="incident-muted">Enter the name and role you want the response team to see.</p>
+        <form className="incident-form" onSubmit={joinIncident}>
+          <label>
+            Name
+            <input data-testid="join-name" value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" maxLength={80} required />
+          </label>
+          <label>
+            Role
+            <select data-testid="join-role" value={role} onChange={(event) => setRole(event.target.value as RoleName)}>
+              {ROLES.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
+            </select>
+          </label>
+          <button className="btn btn-primary" data-testid="join-incident" disabled={joining || !name.trim()} type="submit">
+            {joining ? 'Joining…' : 'Join incident'}
+          </button>
+        </form>
+        {error && <p className="incident-error" role="alert" data-testid="incident-error">{error}</p>}
+      </section>
+    </main>
+  );
+}
+
+export function IncidentRoomPage() {
+  const { incidentId = '' } = useParams();
+  const token = useMemo(() => localStorage.getItem(`${TOKEN_PREFIX}${incidentId}`) ?? '', [incidentId]);
+  const [state, setState] = useState<IncidentState | null>(null);
+  const [owner, setOwner] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const navigate = useNavigate();
+  const joinUrl = localStorage.getItem(`${JOIN_PREFIX}${incidentId}`);
+
+  useEffect(() => {
+    if (!token) {
+      setError('This browser has no incident access token. Open the invitation link to join.');
+      return;
+    }
+    let active = true;
+    const headers = { authorization: `Bearer ${token}` };
+    void request<{ state: IncidentState; owner: boolean }>(`/api/incidents/${incidentId}`, { headers })
+      .then((result) => {
+        if (!active) return;
+        setState(result.state);
+        setOwner(result.owner);
+      })
+      .catch((reason) => {
+        if (active) setError(reason instanceof Error ? reason.message : 'Incident could not be loaded');
+      });
+
+    const socket = io(`${config.apiUrl}/incident`, { auth: { token }, transports: ['websocket'] });
+    socket.on('incident:state', (next: IncidentState) => {
+      if (active && next.id === incidentId) setState(next);
+    });
+    socket.on('connect_error', (reason) => {
+      if (active) setError(reason.message);
+    });
+    return () => {
+      active = false;
+      socket.disconnect();
+    };
+  }, [incidentId, token]);
+
+  async function finish(action: 'leave' | 'end') {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await request<{ state: IncidentState }>(`/api/incidents/${incidentId}/${action}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ clientId: clientId() }),
+      });
+      setState(result.state);
+      if (action === 'leave') {
+        localStorage.removeItem(`${TOKEN_PREFIX}${incidentId}`);
+        navigate('/');
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : `Could not ${action}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyJoinLink() {
+    if (joinUrl) await navigator.clipboard.writeText(new URL(joinUrl, window.location.origin).toString());
+  }
+
+  if (error && !state) {
+    return <main className="incident-shell"><section className="incident-card"><h1>Incident unavailable</h1><p role="alert" data-testid="incident-error">{error}</p><Link to="/">Back</Link></section></main>;
+  }
+  if (!state) return <main className="incident-shell"><p data-testid="incident-loading">Loading incident…</p></main>;
+
+  return (
+    <main className="incident-shell">
+      <section className="incident-card incident-room" data-testid="incident-room">
+        <header className="incident-room-header">
+          <div>
+            <p className="incident-kicker">LIVE INCIDENT RESPONSE</p>
+            <h1 data-testid="incident-name">{state.title}</h1>
+          </div>
+          <span className={`incident-status ${state.status}`} data-testid="incident-status">{state.status}</span>
+        </header>
+        {owner && joinUrl && state.status === 'live' && (
+          <div className="join-link-box">
+            <label htmlFor="join-link">Responder invitation</label>
+            <div className="join-link-row">
+              <input id="join-link" data-testid="incident-join-link" readOnly value={new URL(joinUrl, window.location.origin).toString()} />
+              <button className="btn btn-small" type="button" onClick={copyJoinLink}>Copy link</button>
+            </div>
+          </div>
+        )}
+        {error && <p className="incident-error" role="alert" data-testid="incident-error">{error}</p>}
+        <section aria-labelledby="roster-title">
+          <h2 id="roster-title">Responders <span data-testid="roster-count">{state.participants.filter((person) => person.leftAt === null).length}</span></h2>
+          <ul className="responder-list" data-testid="responder-roster">
+            {state.participants.filter((person) => person.leftAt === null).map((person) => (
+              <li key={person.id} data-testid="responder-row">
+                <span className="responder-avatar">{person.name.slice(0, 1).toUpperCase()}</span>
+                <span className="responder-description"><strong>{person.name}</strong><small>{person.role}</small></span>
+                <span className={`responder-connection ${person.connected ? 'connected' : 'disconnected'}`} data-testid="responder-connection">
+                  {person.connected ? 'connected' : 'disconnected'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <div className="incident-actions">
+          {owner && state.status === 'live'
+            ? <button className="btn btn-danger" data-testid="end-incident" disabled={busy} onClick={() => void finish('end')}>End incident</button>
+            : !owner && state.status === 'live'
+              ? <button className="btn" data-testid="leave-incident" disabled={busy} onClick={() => void finish('leave')}>Leave incident</button>
+              : null}
+          <Link to="/">Home</Link>
+        </div>
+      </section>
+    </main>
+  );
+}

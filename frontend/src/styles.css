@@ -157,3 +157,39 @@ h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
 }
 .video-state-reconnecting { color: var(--caution-30); }
 .video-state-live { color: var(--success-50); }
+
+/* Incident portal and responder room */
+.incident-shell { min-height: 100%; padding: 20px 14px; display: grid; place-items: center; background: radial-gradient(ellipse at 50% 0, #263348 0, var(--bg-default) 55%); }
+.incident-card { width: min(100%, 560px); padding: 20px; border: 1px solid var(--outline-primary); border-radius: 14px; background: var(--bg-level-1); box-shadow: 0 16px 48px #0005; }
+.incident-card h1 { margin: 0 0 8px; font-size: clamp(24px, 7vw, 34px); line-height: 1.15; }
+.incident-kicker { color: var(--primary-50); font-size: 11px; font-weight: 700; letter-spacing: .14em; margin: 0 0 10px; }
+.incident-muted { color: var(--text-2); margin: 0 0 20px; }
+.incident-footnote { margin: 20px 0 8px; font-size: 12px; }
+.incident-form { display: grid; gap: 14px; margin-top: 20px; }
+.incident-form label, .join-link-box label { display: grid; gap: 6px; color: var(--text-2); font-size: 12px; font-weight: 600; }
+.incident-form input, .incident-form select, .join-link-row input { width: 100%; min-height: 46px; border: 1px solid var(--outline-secondary); border-radius: 8px; background: var(--bg-level-2); color: var(--text-1); padding: 10px 12px; font: inherit; }
+.incident-form input:focus, .incident-form select:focus, .join-link-row input:focus { outline: 2px solid var(--primary-100); outline-offset: 1px; }
+.incident-form .btn { min-height: 48px; }
+.incident-error { color: var(--error-50); background: var(--error-container); padding: 10px 12px; border-radius: 8px; overflow-wrap: anywhere; }
+.incident-room { width: min(100%, 680px); }
+.incident-room-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 22px; }
+.incident-status { padding: 5px 10px; border-radius: 999px; background: var(--success-container); color: var(--success-50); font-size: 12px; text-transform: capitalize; }
+.incident-status.ended { color: var(--text-2); background: var(--surface-default); }
+.join-link-box { padding: 12px; margin-bottom: 22px; background: var(--bg-level-2); border-radius: 10px; }
+.join-link-row { display: flex; gap: 8px; margin-top: 7px; }
+.join-link-row input { min-width: 0; font-size: 12px; }
+.join-link-row .btn { flex: 0 0 auto; }
+.responder-list { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 8px; }
+.responder-list li { display: flex; align-items: center; gap: 10px; min-height: 58px; padding: 9px 10px; background: var(--bg-level-2); border-radius: 9px; }
+.responder-avatar { width: 36px; height: 36px; display: grid; place-items: center; flex: 0 0 36px; border-radius: 50%; background: var(--primary-container); color: var(--primary-50); font-weight: 700; }
+.responder-description { min-width: 0; flex: 1; display: grid; }
+.responder-description small { color: var(--text-2); text-transform: capitalize; }
+.responder-connection { font-size: 11px; white-space: nowrap; }
+.responder-connection.connected { color: var(--success-50); }
+.responder-connection.disconnected { color: var(--text-2); }
+.incident-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 22px; }
+.incident-actions .btn { min-height: 44px; }
+@media (min-width: 600px) {
+  .incident-shell { padding: 32px 20px; }
+  .incident-card { padding: 28px; }
+}

@@ -43,10 +43,10 @@ describe('SocketClient', () => {
     ioMock.mockClear();
   });
 
-  it('connects with only the org-id in the handshake (no token)', () => {
+  it('connects with the org-id and local operator key in the handshake', () => {
     const client = new SocketClient();
     client.connect('http://x', 'org');
-    expect(ioMock).toHaveBeenCalledWith('http://x', expect.objectContaining({ auth: { 'org-id': 'org' } }));
+    expect(ioMock).toHaveBeenCalledWith('http://x', expect.objectContaining({ auth: { 'org-id': 'org', operatorKey: 'local-operator-key' } }));
     expect(client.status).toBe('connecting');
   });
 
