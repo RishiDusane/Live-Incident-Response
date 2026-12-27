@@ -1,8 +1,8 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
-import { applyIncidentEvent, eventSigningString, foldEvents, GENESIS_HASH } from '@cockpit/protocol';
-import type { EventType, IncidentEvent, IncidentState } from '@cockpit/protocol';
+import { applyIncidentEvent, eventSigningString, foldEvents, GENESIS_HASH, THRESHOLDS } from '@cockpit/protocol';
+import type { EventType, IncidentEvent, IncidentState, TelemetryValue } from '@cockpit/protocol';
 
 export interface IncidentIdentity {
   incidentId: string;
@@ -14,6 +14,8 @@ export interface CreateIncidentInput {
   clientId: string;
   title: string;
   location: { latitude: number; longitude: number; label: string };
+  droneIds: string[];
+  initialTelemetry: Array<{ deviceId: string; attribute: string; payload: unknown }>;
 }
 
 export interface CreateIncidentResult {
@@ -26,6 +28,13 @@ export interface CreateIncidentResult {
 export interface JoinIncidentResult {
   participantToken: string;
   state: IncidentState;
+}
+
+export interface IncidentTelemetryUpdate {
+  incidentId: string;
+  deviceId: string;
+  attribute: string;
+  value: TelemetryValue;
 }
 
 export class IdempotencyConflictError extends Error {
@@ -48,6 +57,8 @@ export class IncidentStore {
   private readonly filePath: string;
   private readonly events = new Map<string, IncidentEvent[]>();
   private readonly states = new Map<string, IncidentState>();
+  private readonly telemetry = new Map<string, Record<string, Record<string, TelemetryValue>>>();
+  private readonly lastSampleAt = new Map<string, number>();
 
   constructor(directory: string, private readonly operatorKey: string) {
     mkdirSync(directory, { recursive: true });
@@ -127,6 +138,7 @@ export class IncidentStore {
       .flat()
       .find((event) => event.type === 'incident.created' && event.clientId === input.clientId);
     if (existing) {
+      this.initializeTelemetry(existing.incidentId, input.initialTelemetry);
       const ownerToken = this.mac(`owner:${existing.incidentId}:${input.clientId}`);
       const linkSecret = this.mac(`join:${existing.incidentId}:${input.clientId}`);
       return Promise.resolve({
@@ -152,12 +164,39 @@ export class IncidentStore {
       ownerRole: 'commander',
       ownerTokenHash,
       joinSecretHash,
-    }).then(() => ({
-      incidentId,
-      joinUrl,
-      ownerToken,
-      state: this.getState(incidentId)!,
-    }));
+      droneIds: input.droneIds,
+    }).then(() => {
+      this.initializeTelemetry(incidentId, input.initialTelemetry);
+      return {
+        incidentId,
+        joinUrl,
+        ownerToken,
+        state: this.getState(incidentId)!,
+      };
+    });
+  }
+
+  private initializeTelemetry(incidentId: string, initialTelemetry: CreateIncidentInput['initialTelemetry']): void {
+    const state = this.states.get(incidentId);
+    if (!state || initialTelemetry.length === 0) return;
+    const byDevice = this.telemetry.get(incidentId) ?? {};
+    for (const { deviceId, attribute, payload } of initialTelemetry) {
+      if (!state.droneIds.includes(deviceId)) continue;
+      const byAttribute = byDevice[deviceId] ?? {};
+      let nextPayload = payload;
+      if (attribute === 'video' && payload && typeof payload === 'object') {
+        const video = payload as { enabled?: unknown };
+        nextPayload = {
+          ...video,
+          url: video.enabled === true ? `/api/incidents/${incidentId}/video/${encodeURIComponent(deviceId)}/whep` : null,
+        };
+      }
+      byDevice[deviceId] = {
+        ...byAttribute,
+        [attribute]: { ts: Date.now(), payload: nextPayload },
+      };
+    }
+    this.telemetry.set(incidentId, byDevice);
   }
 
   async join(joinToken: string, clientId: string, name: string, role: string): Promise<JoinIncidentResult | null> {
@@ -185,7 +224,65 @@ export class IncidentStore {
   }
 
   getState(incidentId: string): IncidentState | null {
-    return this.states.get(incidentId) ?? null;
+    const state = this.states.get(incidentId);
+    if (!state) return null;
+    return { ...state, telemetry: structuredClone(this.telemetry.get(incidentId) ?? {}) };
+  }
+
+  async publishTelemetry(topic: string, payload: unknown, observedAt = Date.now()): Promise<IncidentTelemetryUpdate[]> {
+    const parts = topic.split('/');
+    if (parts.length !== 4 || parts[2] !== 'telemetry') return [];
+    const [, deviceId, , attribute] = parts;
+    if (!deviceId || !attribute) return [];
+    const now = observedAt;
+    const updates: IncidentTelemetryUpdate[] = [];
+    for (const [incidentId, incident] of this.states) {
+      if (incident.status !== 'live' || !incident.droneIds.includes(deviceId)) continue;
+      const byDevice = this.telemetry.get(incidentId) ?? {};
+      const byAttribute = byDevice[deviceId] ?? {};
+      let nextPayload = payload;
+      if (attribute === 'video' && payload && typeof payload === 'object') {
+        const video = payload as { enabled?: unknown };
+        nextPayload = {
+          ...video,
+          url: video.enabled === true ? `/api/incidents/${incidentId}/video/${encodeURIComponent(deviceId)}/whep` : null,
+        };
+      }
+      const value = { ts: now, payload: nextPayload };
+      this.telemetry.set(incidentId, {
+        ...byDevice,
+        [deviceId]: { ...byAttribute, [attribute]: value },
+      });
+      updates.push({ incidentId, deviceId, attribute, value });
+
+      if (attribute === 'global_position') await this.sampleDrone(incidentId, deviceId, now);
+    }
+    return updates;
+  }
+
+  private async sampleDrone(incidentId: string, deviceId: string, now: number): Promise<void> {
+    const sampleKey = `${incidentId}:${deviceId}`;
+    const previousTs = this.lastSampleAt.get(sampleKey) ?? this.states.get(incidentId)?.samples[deviceId]?.ts ?? 0;
+    if (now - previousTs < THRESHOLDS.droneSampleMs) return;
+    const telemetry = this.telemetry.get(incidentId)?.[deviceId] ?? {};
+    const positionPayload = (telemetry.global_position?.payload ?? {}) as {
+      position?: { latitude?: number; longitude?: number; height?: number };
+    };
+    const position = positionPayload.position ?? {};
+    const numberOrZero = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : 0;
+    const attitude = (telemetry.attitude?.payload ?? {}) as { yaw?: number };
+    const battery = (telemetry.battery?.payload ?? {}) as { percent?: number };
+    const flight = (telemetry.flight_status?.payload ?? {}) as { flight_status?: string };
+    await this.append(incidentId, 'system', `drone-sample:${deviceId}:${now}`, 'drone.sample', {
+      deviceId,
+      latitude: numberOrZero(position.latitude),
+      longitude: numberOrZero(position.longitude),
+      height: numberOrZero(position.height),
+      heading: numberOrZero(attitude.yaw),
+      battery: numberOrZero(battery.percent),
+      status: String(flight.flight_status ?? ''),
+    });
+    this.lastSampleAt.set(sampleKey, now);
   }
 
   eventsFor(incidentId: string): IncidentEvent[] {
@@ -220,6 +317,14 @@ export class IncidentStore {
     await this.append(identity.incidentId, identity.participantId, clientId, 'participant.left', {
       participantId: identity.participantId,
     });
+    return this.getState(identity.incidentId);
+  }
+
+  async reportPosition(identity: IncidentIdentity, clientId: string, latitude: number, longitude: number): Promise<IncidentState | null> {
+    const state = this.getState(identity.incidentId);
+    const participant = state?.participants.find((entry) => entry.id === identity.participantId);
+    if (!state || state.status !== 'live' || !participant || participant.leftAt !== null) return null;
+    await this.append(identity.incidentId, identity.participantId, clientId, 'position.report', { latitude, longitude });
     return this.getState(identity.incidentId);
   }
 

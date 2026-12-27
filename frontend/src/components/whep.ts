@@ -19,20 +19,24 @@ function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 3000): Promise<v
   });
 }
 
-async function openSession(url: string, video: HTMLVideoElement, onPlaying: () => void, operatorKey: string): Promise<RTCPeerConnection> {
+interface WhepSession {
+  pc: RTCPeerConnection;
+  stopFrameObserver: () => void;
+}
+
+async function openSession(url: string, video: HTMLVideoElement, onFrame: () => void, headers: Record<string, string>): Promise<WhepSession> {
   const pc = new RTCPeerConnection({ iceServers: [] });
   pc.addTransceiver('video', { direction: 'recvonly' });
   pc.ontrack = (e) => {
     video.srcObject = e.streams[0] ?? new MediaStream([e.track]);
     void video.play().catch(() => undefined);
-    onPlaying();
   };
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
   await waitForIceGathering(pc);
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'content-type': 'application/sdp', 'x-operator-key': operatorKey },
+    headers: { 'content-type': 'application/sdp', ...headers },
     body: pc.localDescription?.sdp ?? offer.sdp,
   });
   if (!res.ok) {
@@ -40,7 +44,23 @@ async function openSession(url: string, video: HTMLVideoElement, onPlaying: () =
     throw new Error(`WHEP ${res.status}`);
   }
   await pc.setRemoteDescription({ type: 'answer', sdp: await res.text() });
-  return pc;
+  let stopped = false;
+  let callbackId: number | null = null;
+  const observeFrame = () => {
+    if (stopped) return;
+    callbackId = video.requestVideoFrameCallback(() => {
+      onFrame();
+      observeFrame();
+    });
+  };
+  observeFrame();
+  return {
+    pc,
+    stopFrameObserver: () => {
+      stopped = true;
+      if (callbackId !== null) video.cancelVideoFrameCallback(callbackId);
+    },
+  };
 }
 
 /**
@@ -49,18 +69,28 @@ async function openSession(url: string, video: HTMLVideoElement, onPlaying: () =
  * forever, until the returned cleanup runs. That is what makes video faults
  * injected from the dashboard recover on their own.
  */
-export function playWhep(url: string, video: HTMLVideoElement, onState: (s: WhepState) => void, operatorKey: string): () => void {
+export function playWhep(
+  url: string,
+  video: HTMLVideoElement,
+  onState: (s: WhepState) => void,
+  headers: Record<string, string> = {},
+): () => void {
   let pc: RTCPeerConnection | null = null;
+  let stopFrameObserver: (() => void) | null = null;
   let cancelled = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let stallTimer: ReturnType<typeof setInterval> | null = null;
-  let lastTime = -1;
-  let lastProgress = Date.now();
+  let frameTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastFrameAt = 0;
   let first = true;
 
   const closePc = () => {
     if (stallTimer) clearInterval(stallTimer);
     stallTimer = null;
+    if (frameTimer) clearTimeout(frameTimer);
+    frameTimer = null;
+    stopFrameObserver?.();
+    stopFrameObserver = null;
     pc?.close();
     pc = null;
   };
@@ -69,6 +99,8 @@ export function playWhep(url: string, video: HTMLVideoElement, onState: (s: Whep
     if (cancelled || retryTimer) return;
     closePc();
     onState('reconnecting');
+    if (frameTimer) clearTimeout(frameTimer);
+    frameTimer = null;
     retryTimer = setTimeout(() => {
       retryTimer = null;
       void connect();
@@ -76,13 +108,8 @@ export function playWhep(url: string, video: HTMLVideoElement, onState: (s: Whep
   };
 
   const watchStall = () => {
-    lastTime = -1;
-    lastProgress = Date.now();
     stallTimer = setInterval(() => {
-      if (video.currentTime !== lastTime) {
-        lastTime = video.currentTime;
-        lastProgress = Date.now();
-      } else if (Date.now() - lastProgress > STALL_MS) {
+      if (Date.now() - lastFrameAt > STALL_MS) {
         scheduleRetry();
       }
     }, 1000);
@@ -92,16 +119,26 @@ export function playWhep(url: string, video: HTMLVideoElement, onState: (s: Whep
     if (cancelled) return;
     onState(first ? 'connecting' : 'reconnecting');
     first = false;
+    let frameSeen = false;
     try {
       const next = await openSession(url, video, () => {
-        onState('playing');
-        watchStall();
-      }, operatorKey);
+        frameSeen = true;
+        lastFrameAt = Date.now();
+        if (frameTimer) clearTimeout(frameTimer);
+        frameTimer = null;
+        if (!stallTimer) {
+          onState('playing');
+          watchStall();
+        }
+      }, headers);
       if (cancelled) {
-        next.close();
+        next.stopFrameObserver();
+        next.pc.close();
         return;
       }
-      pc = next;
+      pc = next.pc;
+      stopFrameObserver = next.stopFrameObserver;
+      if (!frameSeen) frameTimer = setTimeout(scheduleRetry, 5000);
       pc.onconnectionstatechange = () => {
         if (pc && ['failed', 'disconnected', 'closed'].includes(pc.connectionState)) scheduleRetry();
       };

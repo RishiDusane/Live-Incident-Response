@@ -105,6 +105,11 @@ export interface DroneSample {
   ts: number;
 }
 
+export interface TelemetryValue {
+  ts: number;
+  payload: unknown;
+}
+
 export interface DroneWarning {
   deviceId: string;
   level: string;
@@ -137,6 +142,8 @@ export interface IncidentState {
   area: AreaVersion;
   areaHistory: AreaVersion[];
   participants: Participant[];
+  droneIds: string[];
+  telemetry: Record<string, Record<string, TelemetryValue>>;
   positions: Record<string, PositionFix>;
   markers: Marker[];
   messages: ChatMessage[];
@@ -269,6 +276,8 @@ export function applyIncidentEvent(state: IncidentState | null, event: IncidentE
       area,
       areaHistory: [area],
       participants: owner,
+      droneIds: Array.isArray(p.droneIds) ? p.droneIds.filter((id): id is string => typeof id === 'string') : [],
+      telemetry: {},
       positions: {},
       markers: [],
       messages: [],

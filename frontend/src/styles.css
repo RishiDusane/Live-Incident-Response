@@ -189,6 +189,24 @@ h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
 .responder-connection.disconnected { color: var(--text-2); }
 .incident-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 22px; }
 .incident-actions .btn { min-height: 44px; }
+.incident-live-status, .incident-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.incident-live-status { margin-top: 18px; color: var(--text-2); }
+.incident-panel { margin-top: 16px; padding: 14px; background: var(--bg-level-2); border: 1px solid var(--outline-primary); border-radius: 10px; }
+.incident-panel-heading h2 { margin: 0; }
+.incident-panel-heading select { max-width: 52%; min-height: 38px; padding: 6px 9px; border: 1px solid var(--outline-secondary); border-radius: 7px; background: var(--bg-level-1); color: var(--text-1); font: inherit; }
+.incident-map { display: block; width: 100%; margin-top: 12px; border-radius: 10px; touch-action: manipulation; cursor: crosshair; }
+.map-tap-help { margin: 8px 0 0; color: var(--text-2); font-size: 11px; }
+.incident-telemetry { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 7px; margin: 12px 0 0; }
+.incident-telemetry-row { min-width: 0; padding: 8px; border-radius: 7px; background: var(--bg-level-1); overflow-wrap: anywhere; }
+.incident-telemetry-row dt { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--text-2); font-size: 11px; }
+.incident-telemetry-row dd { margin: 5px 0 0; color: var(--text-1); font: 11px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.freshness-tag, [data-testid="incident-video-state"] { padding: 2px 6px; border-radius: 999px; background: var(--surface-default); color: var(--text-2); font-size: 10px; text-transform: capitalize; }
+[data-freshness="live"] { color: var(--success-50); }
+[data-freshness="delayed"] { color: var(--caution-30); }
+[data-freshness="stale"], [data-freshness="disconnected"] { color: var(--error-50); }
+.incident-video-wrap { margin-top: 16px; }
+.incident-video-wrap video, .incident-video-placeholder { display: block; width: 100%; aspect-ratio: 16 / 9; margin-top: 8px; border-radius: 8px; background: #000; }
+.incident-video-placeholder { display: grid; place-items: center; color: var(--text-2); }
 @media (min-width: 600px) {
   .incident-shell { padding: 32px 20px; }
   .incident-card { padding: 28px; }

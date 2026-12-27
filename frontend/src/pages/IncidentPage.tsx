@@ -5,6 +5,8 @@ import { io } from 'socket.io-client';
 import type { IncidentState, RoleName } from '@cockpit/protocol';
 import { ROLES } from '@cockpit/protocol';
 import { config } from '../config';
+import { IncidentMap } from '../components/IncidentMap';
+import { IncidentDronePanel } from '../components/IncidentDronePanel';
 
 const TOKEN_PREFIX = 'lir-token:';
 const JOIN_PREFIX = 'lir-join:';
@@ -34,6 +36,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 export function IncidentHomePage() {
   const navigate = useNavigate();
   const [title, setTitle] = useState('');
+  const [latitude, setLatitude] = useState('18.5613');
+  const [longitude, setLongitude] = useState('73.6944');
   const [operatorKey, setOperatorKey] = useState(config.operatorKey);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -46,7 +50,7 @@ export function IncidentHomePage() {
       const result = await request<{ incidentId: string; joinUrl: string; ownerToken: string }>('/api/incidents', {
         method: 'POST',
         headers: { 'x-operator-key': operatorKey },
-        body: JSON.stringify({ clientId: clientId(), title, location: { latitude: 0, longitude: 0, label: '' } }),
+        body: JSON.stringify({ clientId: clientId(), title, location: { latitude: Number(latitude), longitude: Number(longitude), label: '' } }),
       });
       saveToken(result.incidentId, result.ownerToken);
       localStorage.setItem(`${JOIN_PREFIX}${result.incidentId}`, result.joinUrl);
@@ -68,6 +72,14 @@ export function IncidentHomePage() {
           <label>
             Incident name
             <input data-testid="incident-title" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={120} placeholder="e.g. North Ridge search" />
+          </label>
+          <label>
+            Incident latitude
+            <input data-testid="incident-latitude" type="number" min="-90" max="90" step="any" value={latitude} onChange={(event) => setLatitude(event.target.value)} required />
+          </label>
+          <label>
+            Incident longitude
+            <input data-testid="incident-longitude" type="number" min="-180" max="180" step="any" value={longitude} onChange={(event) => setLongitude(event.target.value)} required />
           </label>
           <label>
             Local operator key
@@ -144,6 +156,9 @@ export function IncidentRoomPage() {
   const [state, setState] = useState<IncidentState | null>(null);
   const [owner, setOwner] = useState(false);
   const [error, setError] = useState('');
+  const [socketConnected, setSocketConnected] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  const [positionMessage, setPositionMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
   const joinUrl = localStorage.getItem(`${JOIN_PREFIX}${incidentId}`);
@@ -154,6 +169,7 @@ export function IncidentRoomPage() {
       return;
     }
     let active = true;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     const headers = { authorization: `Bearer ${token}` };
     void request<{ state: IncidentState; owner: boolean }>(`/api/incidents/${incidentId}`, { headers })
       .then((result) => {
@@ -169,14 +185,79 @@ export function IncidentRoomPage() {
     socket.on('incident:state', (next: IncidentState) => {
       if (active && next.id === incidentId) setState(next);
     });
+    socket.on('incident:telemetry', (update: { incidentId: string; deviceId: string; attribute: string; value: { ts: number; payload: unknown } }) => {
+      if (!active || update.incidentId !== incidentId) return;
+      setState((current) => current ? {
+        ...current,
+        telemetry: {
+          ...current.telemetry,
+          [update.deviceId]: {
+            ...(current.telemetry[update.deviceId] ?? {}),
+            [update.attribute]: update.value,
+          },
+        },
+      } : current);
+    });
+    socket.on('connect', () => {
+      setSocketConnected(true);
+      setError('');
+    });
+    socket.on('disconnect', (reason) => {
+      setSocketConnected(false);
+      if (reason === 'io server disconnect') {
+        reconnectTimer = setTimeout(() => {
+          if (active) socket.connect();
+        }, 1000);
+      }
+    });
     socket.on('connect_error', (reason) => {
-      if (active) setError(reason.message);
+      setSocketConnected(false);
+      if (!active) return;
+      setError(reason.message);
+      if (!socket.active) {
+        reconnectTimer = setTimeout(() => {
+          if (active && !socket.connected) socket.connect();
+        }, 1500);
+      }
     });
     return () => {
       active = false;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       socket.disconnect();
     };
   }, [incidentId, token]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  async function reportPosition(position: { latitude: number; longitude: number }) {
+    setPositionMessage('Sharing location…');
+    try {
+      const result = await request<{ state: IncidentState }>(`/api/incidents/${incidentId}/position`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ...position, clientId: clientId() }),
+      });
+      setState(result.state);
+      setPositionMessage('Your location is shared with this incident.');
+    } catch (reason) {
+      setPositionMessage(reason instanceof Error ? reason.message : 'Location could not be shared');
+    }
+  }
+
+  function shareDeviceLocation() {
+    if (!navigator.geolocation) {
+      setPositionMessage('Location is unavailable here. Tap the map to set it manually.');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (result) => void reportPosition({ latitude: result.coords.latitude, longitude: result.coords.longitude }),
+      () => setPositionMessage('Location permission was unavailable. Tap the map to set it manually.'),
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 10000 },
+    );
+  }
 
   async function finish(action: 'leave' | 'end') {
     setBusy(true);
@@ -242,6 +323,17 @@ export function IncidentRoomPage() {
             ))}
           </ul>
         </section>
+        <div className="incident-live-status">
+          <span data-testid="incident-connection" data-freshness={socketConnected ? 'live' : 'disconnected'}>
+            {socketConnected ? 'Live connection' : 'Reconnecting'}
+          </span>
+          <button className="btn btn-small" data-testid="share-location" type="button" onClick={shareDeviceLocation} disabled={state.status !== 'live'}>
+            Share my location
+          </button>
+        </div>
+        {positionMessage && <p className="incident-muted" data-testid="position-message">{positionMessage}</p>}
+        <IncidentMap state={state} now={now} socketConnected={socketConnected} onSetPosition={(position) => void reportPosition(position)} />
+        <IncidentDronePanel state={state} token={token} now={now} socketConnected={socketConnected} />
         <div className="incident-actions">
           {owner && state.status === 'live'
             ? <button className="btn btn-danger" data-testid="end-incident" disabled={busy} onClick={() => void finish('end')}>End incident</button>

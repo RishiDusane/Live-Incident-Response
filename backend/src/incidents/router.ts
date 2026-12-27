@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import express from 'express';
 import type { Request, Response } from 'express';
 import type { Namespace } from 'socket.io';
 import { timingSafeEqual } from 'node:crypto';
@@ -26,7 +27,15 @@ function failure(res: Response, error: unknown) {
   return res.status(error instanceof IdempotencyConflictError ? 409 : 500).json({ error: message });
 }
 
-export function incidentRouter(store: IncidentStore, operatorKey: string, io: Namespace): Router {
+export function incidentRouter(
+  store: IncidentStore,
+  operatorKey: string,
+  io: Namespace,
+  getDroneIds: () => Promise<string[]>,
+  getRetainedTelemetry: () => Array<[string, unknown]>,
+  videoWhepInternalUrl: string,
+  isVideoEnabled: (deviceId: string) => boolean,
+): Router {
   const router = Router();
   const publish = (state: IncidentState | null) => {
     if (state) io.to(`incident:${state.id}`).emit('incident:state', state);
@@ -44,10 +53,18 @@ export function incidentRouter(store: IncidentStore, operatorKey: string, io: Na
       return res.status(400).json({ error: 'location must contain valid latitude and longitude' });
     }
     try {
+      const droneIds = await getDroneIds();
+      const initialTelemetry = getRetainedTelemetry().flatMap(([topic, payload]) => {
+        const parts = topic.split('/');
+        if (parts.length !== 4 || parts[2] !== 'telemetry' || !droneIds.includes(parts[1])) return [];
+        return [{ deviceId: parts[1], attribute: parts[3], payload }];
+      });
       const result = await store.create({
         clientId: id,
         title: title || 'Emergency response',
         location: { latitude, longitude, label: String(location?.label ?? '').slice(0, 120) },
+        droneIds,
+        initialTelemetry,
       });
       return res.status(201).json(result);
     } catch (error) {
@@ -101,6 +118,25 @@ export function incidentRouter(store: IncidentStore, operatorKey: string, io: Na
     }
   });
 
+  router.post('/:incidentId/position', async (req, res) => {
+    const identity = store.authenticate(bearer(req) ?? '');
+    if (!identity || identity.incidentId !== req.params.incidentId) return res.status(401).json({ error: 'incident token required' });
+    const id = clientId(req.body?.clientId);
+    const latitude = Number(req.body?.latitude);
+    const longitude = Number(req.body?.longitude);
+    if (!id || !Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+      return res.status(400).json({ error: 'clientId and valid coordinates are required' });
+    }
+    try {
+      const state = await store.reportPosition(identity, id, latitude, longitude);
+      if (!state) return res.status(403).json({ error: 'participant cannot report a position' });
+      publish(state);
+      return res.json({ state });
+    } catch (error) {
+      return failure(res, error);
+    }
+  });
+
   router.post('/:incidentId/end', async (req, res) => {
     const identity = store.authenticate(bearer(req) ?? '');
     if (!identity || identity.incidentId !== req.params.incidentId) return res.status(401).json({ error: 'incident token required' });
@@ -115,6 +151,37 @@ export function incidentRouter(store: IncidentStore, operatorKey: string, io: Na
       return failure(res, error);
     }
   });
+
+  router.post(
+    '/:incidentId/video/:deviceId/whep',
+    express.text({ type: 'application/sdp', limit: '1mb' }),
+    (req, res, next) => {
+      if (req.is('application/sdp')) return next();
+      return res.status(415).json({ error: 'WHEP offer must use application/sdp' });
+    },
+    async (req, res) => {
+      const identity = store.authenticate(bearer(req) ?? '');
+      if (!identity || identity.incidentId !== req.params.incidentId) {
+        return res.status(401).json({ error: 'incident token required' });
+      }
+      const state = store.getState(identity.incidentId);
+      if (!state?.droneIds.includes(req.params.deviceId) || !isVideoEnabled(req.params.deviceId)) {
+        return res.status(404).json({ error: 'video stream not found in this incident' });
+      }
+      try {
+        const upstream = await fetch(
+          `${videoWhepInternalUrl}/${encodeURIComponent(req.params.deviceId)}/whep`,
+          { method: 'POST', headers: { 'content-type': 'application/sdp' }, body: req.body as string },
+        );
+        res.status(upstream.status);
+        const contentType = upstream.headers.get('content-type');
+        if (contentType) res.setHeader('content-type', contentType);
+        return res.send(await upstream.text());
+      } catch (error) {
+        return res.status(502).json({ error: `video negotiation failed: ${(error as Error).message}` });
+      }
+    },
+  );
 
   return router;
 }

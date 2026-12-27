@@ -19,11 +19,29 @@ Verification:
 - `npm run typecheck` — passed for backend, simulator, frontend, and protocol.
 - `npm test` — passed: 9 test files, 42 tests.
 - `npm run verify` — passed against `docker compose up --build -d`; report status `HEALTHY`.
-- `curl.exe http://localhost:4000/api/health` — HTTP 200; simulator connected and video up.
+- Browser health check — HTTP 200; simulator connected and video up.
 - `docker compose config --quiet` — passed.
 
-The existing `/api/control/*` simulator/test endpoints remain open by request. Slice 2 is next: incident-scoped drone telemetry/video, map, and freshness.
+The existing `/api/control/*` simulator/test endpoints remain open by request.
 
-## Slice 2 — next
+## Slice 2 — shared map, telemetry, video, and freshness: DONE (verified)
 
-Not implemented yet: linking simulator devices to active incidents, incident-authorized telemetry/video delivery, responder location sharing, map markers, generic telemetry panel, freshness timer, and fault/recovery browser checks.
+Implemented and verified against the running Docker stack:
+
+- Incident creation snapshots the available drone inventory and retained telemetry. Live simulator telemetry is fanned out only to matching incident rooms; incident WHEP URLs are token-protected and scoped to the incident's drone inventory.
+- Responders can share browser geolocation or tap the map to set their position. Incident latitude/longitude can be entered at creation; the shared schematic map displays the incident area, drone positions/headings, and participants.
+- Drone telemetry is rendered generically. Freshness updates on a timer using the shared protocol thresholds. Video freshness uses advancing browser video-frame callbacks, not connection state or `currentTime` alone.
+- Playwright exercises two browser contexts, compares drone position with `/api/control/state`, checks geolocation and tap-to-set propagation, and verifies socket-refuse, socket-delay, socket-drop, video-freeze, and recovery. It also checks cross-incident state and video authorization.
+
+Verification:
+
+- `docker compose up --build -d` — passed; backend healthy, simulator connected, video up.
+- `npm run typecheck` — passed for all four workspaces.
+- `npm test` — passed: 9 test files, 42 tests.
+- `npm run verify` — passed: 13 steps, `HEALTHY`, 8 screenshots in `test-results/verify/`.
+
+Known scope limits: the incident map is a local schematic, not a tiled basemap. Latest telemetry is memory-resident and refreshed from retained values at incident creation; periodic drone samples and participant positions are in the append-only event log. Markers/boundaries editing, messages/acknowledgement, offline resend, late-join summary, and review timeline remain for later slices.
+
+## Slice 3 — next
+
+Implement versioned markers/no-go boundaries, all/selected messages, urgent orders with delivery/acknowledgement, and offline outbox resend with browser-level verification.

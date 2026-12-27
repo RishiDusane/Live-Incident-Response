@@ -18,7 +18,7 @@ export function VideoTile() {
   useEffect(() => {
     const el = videoRef.current;
     if (!enabled || !el || !video?.url) return;
-    return playWhep(video.url, el, setState, config.operatorKey);
+    return playWhep(video.url, el, setState, { 'x-operator-key': config.operatorKey });
   }, [enabled, video?.url]);
 
   const label = !enabled ? 'off' : state === 'playing' ? 'live' : state;

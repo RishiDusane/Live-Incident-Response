@@ -40,7 +40,17 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
     const f = faults();
     if (f?.shouldDrop(msg.topic)) return;
     if (!msg.topic.endsWith('/alerts')) deps.retained.set(msg.topic, msg.payload);
-    const emit = () => io.of('/').to(msg.topic).emit(msg.topic, msg.payload);
+    const observedAt = Date.now();
+    const emit = () => {
+      io.of('/').to(msg.topic).emit(msg.topic, msg.payload);
+      void deps.incidents.publishTelemetry(msg.topic, msg.payload, observedAt).then((updates) => {
+        for (const update of updates) {
+          incidentIo.to(`incident:${update.incidentId}`).emit('incident:telemetry', update);
+        }
+      }).catch((error: unknown) => {
+        console.error(`[backend] incident telemetry publish failed: ${(error as Error).message}`);
+      });
+    };
     const delay = f?.delayFor() ?? 0;
     if (delay > 0) setTimeout(emit, delay);
     else emit();
@@ -78,6 +88,7 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
   });
 
   incidentIo.use((socket, next) => {
+    if (faults()?.socketRefused()) return next(new Error('unavailable'));
     const token = typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : '';
     const identity = deps.incidents.authenticate(token);
     if (!identity) return next(new Error('incident token required'));
@@ -127,7 +138,10 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
     incidentIo,
     publish,
     publishIncident: (state) => incidentIo.to(`incident:${state.id}`).emit('incident:state', state),
-    kickClients: () => io.of('/').disconnectSockets(true),
+    kickClients: () => {
+      io.of('/').disconnectSockets(true);
+      incidentIo.disconnectSockets(true);
+    },
     kickSimulator: () => sim.disconnectSockets(true),
   };
 }

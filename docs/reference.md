@@ -45,9 +45,11 @@ checks; participant incident routes use a bearer token.
 | DELETE | `/control/fault/:kind?deviceId=` | | Clear one fault |
 | POST | `/incidents` | `{ clientId, title?, location? }` plus `x-operator-key` | Create an incident and return its owner token and join link |
 | POST | `/incidents/join` | `{ clientId, joinToken, name, role }` | Join a live incident and receive its participant token |
-| GET | `/incidents/:incidentId` | `Authorization: Bearer <token>` | Read one authorized incident and roster |
+| GET | `/incidents/:incidentId` | `Authorization: Bearer <token>` | Read one authorized incident, roster, and its telemetry |
 | POST | `/incidents/:incidentId/leave` | `{ clientId }` plus bearer token | Leave as an active participant |
+| POST | `/incidents/:incidentId/position` | `{ clientId, latitude, longitude }` plus bearer token | Report the active participant's position |
 | POST | `/incidents/:incidentId/end` | `{ clientId }` plus owner bearer token | End the incident |
+| POST | `/incidents/:incidentId/video/:deviceId/whep` | SDP offer plus incident bearer token | Negotiate video only for a drone assigned to that incident |
 | POST | `/operator/video/:deviceId/whep` | SDP offer plus `x-operator-key` | Authenticated legacy cockpit WHEP negotiation |
 
 Examples:
@@ -100,12 +102,25 @@ The cockpit talks to the backend the same way the real FlytBase Cockpit does:
 - Connect the legacy root Socket.IO namespace to `http://localhost:4000` with
   `auth: { "org-id": "flytbase", operatorKey }`.
 - The `/incident` namespace requires
-  `auth: { token }` and emits only the authorized incident's state.
+  `auth: { token }` and emits only the authorized incident's state and
+  telemetry. The telemetry event name is `incident:telemetry`; it includes
+  `incidentId`, `deviceId`, `attribute`, and `{ ts, payload }`.
 - Emit `Subscribe { topic }` and `Unsubscribe { topic }`. The server emits each
   payload on an event named exactly the topic string, and replays the last
   retained value right after you subscribe.
 - Topic `devices` gives `DeviceInfo[]` and is re-sent when drones are added or removed.
 - Device topics are `flytbase/{deviceId}/telemetry/{attribute}`.
+
+Incident telemetry is scoped to the drone inventory captured at incident
+creation. Its current values are memory-resident and refreshed from simulator
+publishes; periodic drone samples and participant position reports are retained
+in the event log. The incident video URL is a bearer-protected backend proxy,
+not the public MediaMTX endpoint.
+
+The incident room freshness labels use the shared thresholds in
+`protocol/src/thresholds.ts`. Video is considered live only while browser video
+frame callbacks report new presented frames. The incident map is currently a
+local schematic centered on the selected incident coordinates.
 
 The MediaMTX WHEP port is loopback-only in Compose. The legacy cockpit negotiates
 video through the backend with the operator key; the direct MediaMTX API port is

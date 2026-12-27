@@ -133,7 +133,25 @@ export function createApp(opts: AppOptions) {
     },
   );
 
-  app.use('/api/incidents', incidentRouter(incidents, operatorKey, hub.incidentIo));
+  app.use(
+    '/api/incidents',
+    incidentRouter(
+      incidents,
+      operatorKey,
+      hub.incidentIo,
+      async () => {
+        try {
+          return (await sim.devices()).filter((device) => device.type === 'drone').map((device) => device.id);
+        } catch (error) {
+          console.warn(`[backend] incident created without drone inventory: ${(error as Error).message}`);
+          return [];
+        }
+      },
+      () => retained.entries(),
+      opts.videoWhepInternalUrl ?? 'http://localhost:8889',
+      (deviceId) => video.isEnabled(deviceId),
+    ),
+  );
   app.use('/api/control', controlRouter(sim, video, faults));
 
   app.get('/dashboard', (_req, res) => res.sendFile(join(publicDir, 'dashboard.html')));

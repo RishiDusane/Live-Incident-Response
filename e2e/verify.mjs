@@ -27,6 +27,26 @@ async function screenshot(page, name) {
   report.screenshots.push(path);
 }
 
+async function waitFreshness(page, testId, freshness, timeout = 10000) {
+  await page.waitForFunction(
+    ({ id, expected }) => document.querySelector(`[data-testid="${id}"]`)?.getAttribute('data-freshness') === expected,
+    { id: testId, expected: freshness },
+    { timeout },
+  );
+}
+
+async function controlPost(page, path, data) {
+  const response = await page.request.post(`${apiUrl}/api/control/${path}`, { data });
+  if (!response.ok()) throw new Error(`${path} returned HTTP ${response.status()}: ${await response.text()}`);
+  return response.json();
+}
+
+async function controlDelete(page, path) {
+  const response = await page.request.delete(`${apiUrl}/api/control/${path}`);
+  if (!response.ok()) throw new Error(`${path} returned HTTP ${response.status()}: ${await response.text()}`);
+  return response.json();
+}
+
 async function expectVisible(locator, message) {
   try {
     await locator.waitFor({ state: 'visible', timeout: 10000 });
@@ -51,11 +71,17 @@ try {
 
   let incidentId = '';
   let inviteUrl = '';
+  let ownerToken = '';
   await step('operator creates an incident through the browser UI', async () => {
     await owner.goto(appUrl);
     await owner.getByTestId('incident-title').fill(`E2E response ${Date.now()}`);
     await owner.getByTestId('operator-key').fill(operatorKey);
+    const creationResponse = owner.waitForResponse((response) =>
+      response.url() === `${apiUrl}/api/incidents` && response.request().method() === 'POST',
+    );
     await owner.getByTestId('create-incident').click();
+    const creation = await (await creationResponse).json();
+    ownerToken = creation.ownerToken;
     await expectVisible(owner.getByTestId('incident-room'), 'incident room did not open');
     incidentId = new URL(owner.url()).pathname.split('/').pop();
     inviteUrl = await owner.getByTestId('incident-join-link').inputValue();
@@ -78,6 +104,8 @@ try {
   });
 
   const responderContext = await browser.newContext({ viewport: { width: 380, height: 844 } });
+  await responderContext.grantPermissions(['geolocation']);
+  await responderContext.setGeolocation({ latitude: 37.7749, longitude: -122.4194 });
   const responder = await responderContext.newPage();
   await step('responder joins once and appears in live roster', async () => {
     await responder.route('**/api/incidents/join', async (route) => {
@@ -111,6 +139,117 @@ try {
     return 'same clientId yielded one roster entry';
   });
 
+  let droneId = '';
+  let telemetryTestId = '';
+  await step('incident telemetry and map match the public simulator state', async () => {
+    const response = await owner.request.get(`${apiUrl}/api/control/state`);
+    if (!response.ok()) throw new Error(`/api/control/state returned HTTP ${response.status()}`);
+    const simState = await response.json();
+    const deviceIds = Object.keys(simState.drones ?? {});
+    droneId = deviceIds[0] ?? '';
+    if (!droneId) throw new Error('simulator state contains no drones');
+    await owner.getByTestId('incident-drone-select').selectOption(droneId);
+    telemetryTestId = `telemetry-${droneId}-global_position`;
+    const telemetry = owner.getByTestId(telemetryTestId);
+    await expectVisible(telemetry, 'incident UI did not render global position telemetry');
+    const payload = JSON.parse(await telemetry.innerText());
+    const snapshot = simState.drones[droneId];
+    const latitudeDelta = Math.abs(payload.position.latitude - snapshot.latitude);
+    const longitudeDelta = Math.abs(payload.position.longitude - snapshot.longitude);
+    if (latitudeDelta > 0.001 || longitudeDelta > 0.001) {
+      throw new Error(`map telemetry diverged from simulator state: lat delta=${latitudeDelta}, lon delta=${longitudeDelta}`);
+    }
+    await expectVisible(owner.getByTestId(`map-drone-${droneId}`), 'shared map did not render the drone');
+    await screenshot(owner, 'shared-map-telemetry');
+    return `${droneId} global position matched /api/control/state within 0.001 degrees`;
+  });
+
+  await step('geolocation and tap-to-set locations appear for both participants', async () => {
+    await responder.getByTestId('share-location').click();
+    const responderMarker = responder.locator('[data-testid^="map-person-"]');
+    await expectVisible(responderMarker, 'responder geolocation was not rendered on their map');
+    const ownerMarker = owner.locator('[data-testid^="map-person-"]');
+    await expectVisible(ownerMarker, 'responder geolocation was not shared with the owner');
+    const sharedLat = await responderMarker.getAttribute('data-latitude');
+    const sharedLng = await responderMarker.getAttribute('data-longitude');
+    if (Number(sharedLat) !== 37.7749 || Number(sharedLng) !== -122.4194) {
+      throw new Error(`browser geolocation was not used: ${sharedLat}, ${sharedLng}`);
+    }
+    if (
+      await ownerMarker.getAttribute('data-latitude') !== sharedLat ||
+      await ownerMarker.getAttribute('data-longitude') !== sharedLng
+    ) {
+      throw new Error('owner and responder maps disagree on the shared geolocation');
+    }
+    await responder.getByTestId('incident-map').click({ position: { x: 80, y: 80 } });
+    await responder.getByTestId('position-message').filter({ hasText: 'Sharing location' }).waitFor({ state: 'visible', timeout: 5000 });
+    await responder.getByTestId('position-message').filter({ hasText: 'Your location is shared' }).waitFor({ state: 'visible', timeout: 5000 });
+    await responder.waitForFunction(
+      ({ lat, lng }) => {
+        const marker = document.querySelector('[data-testid^="map-person-"]');
+        return marker?.getAttribute('data-latitude') !== lat || marker?.getAttribute('data-longitude') !== lng;
+      },
+      { lat: sharedLat, lng: sharedLng },
+      { timeout: 5000 },
+    );
+    const manualLat = await responderMarker.getAttribute('data-latitude');
+    const manualLng = await responderMarker.getAttribute('data-longitude');
+    await owner.waitForFunction(
+      ({ lat, lng }) => {
+        const marker = document.querySelector('[data-testid^="map-person-"]');
+        return marker?.getAttribute('data-latitude') === lat && marker?.getAttribute('data-longitude') === lng;
+      },
+      { lat: manualLat, lng: manualLng },
+      { timeout: 5000 },
+    );
+    await screenshot(responder, 'location-sharing');
+    return 'geolocation appeared for both users; tapping the map submitted a manual position';
+  });
+
+  await step('socket-refuse reconnects incident participants', async () => {
+    await controlPost(owner, 'fault', { kind: 'socket-refuse', seconds: 2 });
+    await waitFreshness(owner, 'incident-connection', 'disconnected', 5000);
+    await waitFreshness(owner, 'incident-connection', 'live', 12000);
+    await waitFreshness(responder, 'incident-connection', 'live', 12000);
+    return 'both browser sessions reconnected after the refusal window';
+  });
+
+  await step('socket-delay marks old telemetry delayed and recovers', async () => {
+    try {
+      await controlPost(owner, 'fault', { kind: 'socket-delay', value: 3500 });
+      await waitFreshness(owner, `freshness-${droneId}-global_position`, 'delayed', 15000);
+    } finally {
+      await controlDelete(owner, 'fault/socket-delay');
+    }
+    await waitFreshness(owner, `freshness-${droneId}-global_position`, 'live', 15000);
+    return 'telemetry freshness changed to delayed and returned to live';
+  });
+
+  await step('socket-drop marks telemetry stale and recovers', async () => {
+    try {
+      await controlPost(owner, 'fault', { kind: 'socket-drop', value: 100 });
+      await waitFreshness(owner, `freshness-${droneId}-global_position`, 'stale', 15000);
+    } finally {
+      await controlDelete(owner, 'fault/socket-drop');
+    }
+    await waitFreshness(owner, `freshness-${droneId}-global_position`, 'live', 15000);
+    return 'dropped telemetry became stale and returned to live after recovery';
+  });
+
+  await step('video freshness requires advancing frames and recovers from freeze', async () => {
+    const videoState = owner.getByTestId('incident-video-state');
+    await waitFreshness(owner, 'incident-video-state', 'live', 20000);
+    try {
+      await controlPost(owner, 'fault', { kind: 'video-freeze', deviceId: droneId, seconds: 10 });
+      await waitFreshness(owner, 'incident-video-state', 'stale', 12000);
+    } finally {
+      await controlDelete(owner, 'fault/video-freeze');
+    }
+    await waitFreshness(owner, 'incident-video-state', 'live', 20000);
+    await screenshot(owner, 'video-recovered');
+    return `video element=${await videoState.getAttribute('data-freshness')}; freeze was detected and recovered`;
+  });
+
   await step('owner ends incident and ended join link is rejected', async () => {
     await owner.getByTestId('end-incident').click();
     await owner.getByTestId('incident-status').filter({ hasText: /^ended$/ }).waitFor({ state: 'visible', timeout: 5000 });
@@ -135,7 +274,35 @@ try {
       headers: { authorization: 'Bearer invalid-token' },
     });
     if (state.status() !== 401) throw new Error(`invalid bearer read returned ${state.status()}`);
-    return 'missing and invalid bearer tokens were denied';
+    const second = await owner.request.post(`${apiUrl}/api/incidents`, {
+      headers: { 'x-operator-key': operatorKey },
+      data: {
+        clientId: `e2e-isolation-${Date.now()}`,
+        title: 'Isolation check',
+        location: { latitude: 18.5613, longitude: 73.6944, label: '' },
+      },
+    });
+    if (!second.ok()) throw new Error(`second incident creation returned ${second.status()}`);
+    const secondIncident = await second.json();
+    const crossIncidentState = await owner.request.get(`${apiUrl}/api/incidents/${secondIncident.incidentId}`, {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    if (crossIncidentState.status() !== 401) {
+      throw new Error(`first incident token read the second incident: HTTP ${crossIncidentState.status()}`);
+    }
+    const crossIncidentVideo = await owner.request.post(
+      `${apiUrl}/api/incidents/${secondIncident.incidentId}/video/${droneId}/whep`,
+      { headers: { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/sdp' }, data: 'v=0\r\n' },
+    );
+    if (crossIncidentVideo.status() !== 401) {
+      throw new Error(`first incident token negotiated second incident video: HTTP ${crossIncidentVideo.status()}`);
+    }
+    const cleanup = await owner.request.post(`${apiUrl}/api/incidents/${secondIncident.incidentId}/end`, {
+      headers: { authorization: `Bearer ${secondIncident.ownerToken}` },
+      data: { clientId: `e2e-isolation-end-${Date.now()}` },
+    });
+    if (!cleanup.ok()) throw new Error(`second incident cleanup returned ${cleanup.status()}`);
+    return 'missing, invalid and cross-incident state/video tokens were denied';
   });
 
   await responderContext.close();
