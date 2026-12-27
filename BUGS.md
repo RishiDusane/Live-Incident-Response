@@ -14,7 +14,7 @@ Results below are written from each verifier JSON report and its process exit co
 | double-join | bug-double-join | VER-006 | DETECTED | VIOLATIONS / 1 | VER-006 | `test-results/run-all/bug-double-join/verify/report.json` |
 | fake-live | bug-fake-live | VER-015 | DETECTED | VIOLATIONS / 1 | VER-015 | `test-results/run-all/bug-fake-live/verify/report.json` |
 | wrong-drone | bug-wrong-drone | VER-008 | DETECTED | VIOLATIONS / 1 | VER-008, VER-017 | `test-results/run-all/bug-wrong-drone/verify/report.json` |
-| replay-dupe | bug-replay-dupe | VER-014 | MISSED | HEALTHY / 0 | â€” | `test-results/run-all/bug-replay-dupe/verify/report.json` |
+| replay-dupe | bug-replay-dupe | VER-014 | DETECTED | VIOLATIONS / 1 | VER-014 | `test-results/run-all/bug-replay-dupe/verify/report.json` |
 | leak | bug-leak | VER-011 | DETECTED | VIOLATIONS / 1 | VER-011, VER-014 | `test-results/run-all/bug-leak/verify/report.json` |
 
 A bug is marked `DETECTED` only when the verifier reports a violation for that bugâ€™s expected requirement ID. Other verifier failures are kept separate and are not counted as detection.
